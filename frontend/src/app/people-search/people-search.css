@@ -1,0 +1,347 @@
+.page-people-search {
+  padding-bottom: 2rem;
+}
+
+.ps-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.ps-section-header h2 {
+  margin: 0 0 0.35rem;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.ps-section-lead {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+  line-height: 1.5;
+  max-width: 36rem;
+}
+
+.ps-empty {
+  text-align: center;
+  padding: 2.5rem 1.5rem;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.ps-empty h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.ps-empty p {
+  margin: 0 auto 1.25rem;
+  max-width: 28rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.ps-strategy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1rem;
+}
+
+.ps-strategy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.15rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  transition: border-color 0.15s ease;
+}
+
+.ps-strategy-card:hover {
+  border-color: rgba(108, 158, 255, 0.35);
+}
+
+.ps-strategy-card-active {
+  border-color: rgba(108, 158, 255, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(108, 158, 255, 0.12);
+}
+
+.ps-strategy-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ps-strategy-desc {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ps-strategy-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.ps-strategy-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+}
+
+.ps-strategy-meta strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.ps-strategy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: auto;
+  padding-top: 0.35rem;
+}
+
+.ps-form-section {
+  padding: 1.15rem 0 0;
+  border-top: 1px solid var(--border);
+  margin-top: 1.15rem;
+}
+
+.ps-form-section:first-of-type {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.ps-form-section-title {
+  margin: 0 0 0.35rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.ps-form-section-desc {
+  margin: 0 0 1rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  line-height: 1.45;
+  max-width: 40rem;
+}
+
+.ps-provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.ps-provider-option {
+  display: flex;
+  gap: 0.65rem;
+  align-items: flex-start;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.ps-provider-option:hover {
+  border-color: rgba(108, 158, 255, 0.35);
+}
+
+.ps-provider-option:has(input:checked) {
+  border-color: rgba(108, 158, 255, 0.5);
+  background: rgba(108, 158, 255, 0.06);
+}
+
+.ps-provider-option input[type="checkbox"] {
+  margin-top: 0.15rem;
+}
+
+.ps-provider-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.ps-provider-name {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 0.25rem;
+}
+
+.ps-provider-desc {
+  display: block;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.ps-provider-status {
+  display: inline-block;
+  margin-top: 0.35rem;
+  font-size: 0.75rem;
+}
+
+.ps-notice-list {
+  margin: 0.75rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.ps-notice-list li + li {
+  margin-top: 0.35rem;
+}
+
+.ps-confirm-row {
+  margin-top: 1.25rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.ps-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  align-items: center;
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.ps-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.ps-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.ps-history-main {
+  min-width: 0;
+}
+
+.ps-history-main strong {
+  font-size: 0.875rem;
+}
+
+.ps-history-meta {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  margin-top: 0.2rem;
+}
+
+.ps-progress-card {
+  padding: 1rem 1.15rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.ps-progress-title {
+  margin: 0 0 0.5rem;
+  font-size: 0.9375rem;
+}
+
+.ps-status-badge {
+  display: inline-block;
+  text-transform: capitalize;
+}
+
+.ps-results-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+.ps-results-toolbar h2 {
+  margin: 0;
+  flex: 1 1 12rem;
+}
+
+.ps-results-toolbar .input-control {
+  max-width: 10rem;
+}
+
+@media (max-width: 640px) {
+  .ps-strategy-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ps-form-footer .btn {
+    flex: 1 1 calc(50% - 0.35rem);
+  }
+
+  .ps-history-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.ps-company-research-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.ps-company-panel {
+  margin-top: 1.25rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border-subtle, #e5e7eb);
+  border-radius: 8px;
+  background: var(--surface-muted, #f9fafb);
+}
+
+.ps-company-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.ps-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}

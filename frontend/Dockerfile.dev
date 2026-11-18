@@ -1,0 +1,12 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Install dependencies into the image layer; at runtime node_modules uses a named volume.
+COPY package.json package-lock.json* ./
+RUN npm install
+
+EXPOSE 3000
+
+# Source is bind-mounted in docker-compose.dev.yml
+CMD ["npm", "run", "dev", "--", "--hostname", "0.0.0.0", "--port", "3000"]

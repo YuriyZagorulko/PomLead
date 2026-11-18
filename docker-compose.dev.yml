@@ -1,0 +1,41 @@
+# Development override: hot reload for frontend (next dev) and backend (uvicorn --reload).
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+#
+# Postgres/Redis are unchanged — same named volumes, no rebuild on code edits.
+
+name: pomlead
+
+services:
+  pomlead-backend:
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app"
+    environment:
+      # Set WATCHFILES_FORCE_POLLING=true in .env only if file changes are not detected on your host.
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-false}
+
+  pomlead-celery-worker:
+    volumes:
+      - ./backend:/app
+    # Celery does not auto-reload Python code; restart this service after task code changes:
+    # docker compose -f docker-compose.yml -f docker-compose.dev.yml restart pomlead-celery-worker
+
+  pomlead-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4318}
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://pomlead-backend:8000}
+      # Enable in .env if Fast Refresh does not pick up edits (some Docker/FS setups):
+      WATCHPACK_POLLING: ${WATCHPACK_POLLING:-false}
+      CHOKIDAR_USEPOLLING: ${WATCHPACK_POLLING:-false}
+    volumes:
+      - ./frontend:/app
+      - pomlead_frontend_node_modules:/app/node_modules
+    command: npm run dev -- --hostname 0.0.0.0 --port 3000
+
+volumes:
+  pomlead_frontend_node_modules:
+    name: pomlead_frontend_node_modules

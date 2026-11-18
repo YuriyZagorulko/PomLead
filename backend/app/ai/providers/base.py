@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from app.core.ai_enums import AIProviderKind, AIProviderRuntime
+
+
+@dataclass
+class AIModelInfo:
+    id: str
+    name: str
+    raw: dict[str, Any] | None = None
+
+
+@dataclass
+class AIConnectionTestResult:
+    ok: bool
+    message: str
+    mock: bool = False
+    status: str = "unknown"
+
+
+@dataclass
+class ProviderConfigContext:
+    model_id: str | None = None
+    custom_model_id: str | None = None
+    use_custom_model: bool = False
+
+    def effective_model(self) -> str | None:
+        if self.use_custom_model and self.custom_model_id:
+            return self.custom_model_id.strip()
+        return (self.model_id or "").strip() or None
+
+
+class AIProvider(Protocol):
+    kind: AIProviderKind
+    display_name: str
+    runtime: AIProviderRuntime
+
+    def test_connection(self, ctx: ProviderConfigContext) -> AIConnectionTestResult: ...
+
+    def list_models(self) -> tuple[list[AIModelInfo], str]: ...
+
+    def validate_model_id(self, model_id: str) -> tuple[bool, str | None]: ...
+
+
+@dataclass
+class ProviderCatalogEntry:
+    provider_type: AIProviderKind
+    label: str
+    description: str
+    runtime: AIProviderRuntime
+    supports_live_models: bool = True
+    test_warning: str | None = None

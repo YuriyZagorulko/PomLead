@@ -1,0 +1,11 @@
+{
+  "name": "pomlead-cursor-worker",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@cursor/sdk": "^1.0.0"
+  }
+}

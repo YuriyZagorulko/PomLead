@@ -1,0 +1,148 @@
+name: pomlead
+
+services:
+  pomlead-postgres:
+    image: postgres:16-alpine
+    container_name: pomlead-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pomlead}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pomlead_dev_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-pomlead}
+    ports:
+      - "${POMLEAD_POSTGRES_PORT:-5437}:5432"
+    volumes:
+      - pomlead_postgres_data:/var/lib/postgresql/data
+    networks:
+      - pomlead_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pomlead} -d ${POSTGRES_DB:-pomlead}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  pomlead-redis:
+    image: redis:7-alpine
+    container_name: pomlead-redis
+    ports:
+      - "${POMLEAD_REDIS_PORT:-6387}:6379"
+    volumes:
+      - pomlead_redis_data:/data
+    networks:
+      - pomlead_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  pomlead-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: pomlead-backend
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://pomlead:pomlead_dev_password_change_me@pomlead-postgres:5432/pomlead}
+      DATABASE_URL_SYNC: ${DATABASE_URL_SYNC:-postgresql+psycopg://pomlead:pomlead_dev_password_change_me@pomlead-postgres:5432/pomlead}
+      REDIS_URL: ${REDIS_URL:-redis://pomlead-redis:6379/0}
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://pomlead-redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://pomlead-redis:6379/1}
+      CURSOR_WORKER_URL: ${CURSOR_WORKER_URL:-http://pomlead-cursor-worker:8099}
+    ports:
+      - "${POMLEAD_BACKEND_PORT:-4318}:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      pomlead-postgres:
+        condition: service_healthy
+      pomlead-redis:
+        condition: service_healthy
+      pomlead-cursor-worker:
+        condition: service_started
+    networks:
+      - pomlead_network
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  pomlead-celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: pomlead-celery-worker
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL_SYNC: ${DATABASE_URL_SYNC:-postgresql+psycopg://pomlead:pomlead_dev_password_change_me@pomlead-postgres:5432/pomlead}
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://pomlead-redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://pomlead-redis:6379/1}
+    volumes:
+      - ./backend:/app
+    depends_on:
+      pomlead-postgres:
+        condition: service_healthy
+      pomlead-redis:
+        condition: service_healthy
+      pomlead-backend:
+        condition: service_started
+    networks:
+      - pomlead_network
+    command: celery -A app.celery_app worker --loglevel=info
+
+  pomlead-cursor-worker:
+    build:
+      context: ./cursor-worker
+      dockerfile: Dockerfile
+    container_name: pomlead-cursor-worker
+    environment:
+      POMLEAD_MOCK_PROVIDERS: ${POMLEAD_MOCK_PROVIDERS:-0}
+      PORT: "8099"
+    networks:
+      - pomlead_network
+    # Internal only — not published to host
+
+  pomlead-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    container_name: pomlead-frontend
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4318}
+      # Server-side fetches from Next.js (e.g. Dashboard) use the Docker network, not host localhost
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://pomlead-backend:8000}
+      WATCHPACK_POLLING: ${WATCHPACK_POLLING:-false}
+      CHOKIDAR_USEPOLLING: ${WATCHPACK_POLLING:-false}
+    ports:
+      - "${POMLEAD_FRONTEND_PORT:-4317}:3000"
+    volumes:
+      - ./frontend:/app
+      - pomlead_frontend_node_modules:/app/node_modules
+    command: npm run dev -- --hostname 0.0.0.0 --port 3000
+    depends_on:
+      pomlead-backend:
+        condition: service_healthy
+    networks:
+      - pomlead_network
+
+networks:
+  pomlead_network:
+    name: pomlead_network
+    driver: bridge
+
+volumes:
+  pomlead_postgres_data:
+    name: pomlead_postgres_data
+  pomlead_redis_data:
+    name: pomlead_redis_data
+  pomlead_frontend_node_modules:
+    name: pomlead_frontend_node_modules
