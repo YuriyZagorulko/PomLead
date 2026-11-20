@@ -11,10 +11,11 @@ from app.models.base import TimestampMixin
 
 class PeopleSearchCompanyResearchJob(Base, TimestampMixin):
     __tablename__ = "people_search_company_research_jobs"
+    __table_args__ = (Index("ix_people_search_company_research_jobs_ps_job", "people_search_job_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     people_search_job_id: Mapped[int] = mapped_column(
-        ForeignKey("people_search_jobs.id", ondelete="CASCADE"), index=True
+        ForeignKey("people_search_jobs.id", ondelete="CASCADE")
     )
     status: Mapped[str] = mapped_column(String(32), default="pending")
     config_json: Mapped[str | None] = mapped_column(Text, nullable=True)

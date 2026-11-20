@@ -22,6 +22,7 @@ class PeopleSearchProfile(Base, TimestampMixin):
 
 class PeopleSearchJob(Base, TimestampMixin):
     __tablename__ = "people_search_jobs"
+    __table_args__ = (Index("ix_people_search_jobs_profile_id", "people_search_profile_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(256))
@@ -35,7 +36,6 @@ class PeopleSearchJob(Base, TimestampMixin):
     people_search_profile_id: Mapped[int | None] = mapped_column(
         ForeignKey("people_search_profiles.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata = {
   title: "PomLead",
-  description: "AI Lead Generation & Outreach CRM",
+  description: "CRM for companies, projects, and people",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

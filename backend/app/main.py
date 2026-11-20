@@ -3,6 +3,10 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.crm_enrichment import router as crm_enrichment_router
+from app.api.crm_outreach import router as crm_outreach_router
+from app.api.crm_tags import router as crm_tags_router
+from app.api.crm_foundation import router as crm_router
 from app.api.routes import router
 from app.config import get_settings
 
@@ -20,6 +24,10 @@ app.add_middleware(
 )
 
 app.include_router(router, prefix="/api/v1")
+app.include_router(crm_router, prefix="/api/v1")
+app.include_router(crm_enrichment_router, prefix="/api/v1")
+app.include_router(crm_tags_router, prefix="/api/v1")
+app.include_router(crm_outreach_router, prefix="/api/v1")
 
 
 @app.get("/health")

@@ -40,7 +40,16 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     try {
       const body = await res.json();
       const d = body.detail;
-      if (typeof d === "object" && d !== null && "message" in d) {
+      if (Array.isArray(d)) {
+        detail = d
+          .map((item) => {
+            if (typeof item === "string") return item;
+            if (item && typeof item === "object" && "msg" in item) return String(item.msg);
+            return "";
+          })
+          .filter(Boolean)
+          .join("; ");
+      } else if (typeof d === "object" && d !== null && "message" in d) {
         detail = String(d.message);
       } else if (typeof d === "string") {
         detail = d;

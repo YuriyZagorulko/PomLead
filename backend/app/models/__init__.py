@@ -208,3 +208,28 @@ from app.models.company_research import (  # noqa: F401
     PeopleSearchCompanyResearchJob,
     PeopleSearchCompanyResearchResult,
 )
+from app.models.crm_foundation import (  # noqa: E402, F401
+    CrmCompany,
+    CrmCompanyPerson,
+    CrmCompanyProject,
+    CrmLookupValue,
+    CrmPerson,
+    CrmProject,
+    CrmProjectPerson,
+)
+from app.models.crm_outreach import (  # noqa: E402, F401
+    CrmOutreachCompany,
+    CrmOutreachJob,
+    CrmOutreachMember,
+    CrmOutreachMessage,
+    CrmOutreachStatusEvent,
+)
+from app.models.crm_tags import CrmCompanyTag, CrmPersonTag, CrmProjectTag, CrmTag  # noqa: E402, F401
+from app.models.crm_enrichment import (  # noqa: E402, F401
+    CrmEmailCheck,
+    CrmEmailObservation,
+    CrmEnrichmentFact,
+    CrmEnrichmentRun,
+    CrmEnrichmentTask,
+    CrmProviderUsage,
+)

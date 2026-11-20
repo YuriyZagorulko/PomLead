@@ -5,6 +5,10 @@ export default function SettingsOverviewPage() {
   return (
     <SettingsSection title="Overview" description="Choose a section to configure PomLead.">
       <div className="settings-link-grid">
+        <Link href="/settings/directories" className="settings-link-card">
+          <h3>Directories</h3>
+          <p>Company types, industries, project types, and project statuses.</p>
+        </Link>
         <Link href="/settings/integrations" className="settings-link-card">
           <h3>Integrations</h3>
           <p>Hunter, Brave Search, email verification, and other data providers.</p>

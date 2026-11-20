@@ -16,7 +16,14 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
-    imports=("app.tasks.discovery", "app.tasks.contact_discovery", "app.tasks.people_search", "app.tasks.company_research"),
+    imports=(
+        "app.tasks.discovery",
+        "app.tasks.contact_discovery",
+        "app.tasks.people_search",
+        "app.tasks.company_research",
+        "app.tasks.crm_enrichment",
+        "app.tasks.crm_outreach",
+    ),
 )
 
 

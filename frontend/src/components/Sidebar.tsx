@@ -3,89 +3,47 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-
-const topLinks = [
-  { href: "/", label: "Dashboard", exact: true },
-  { href: "/lead-finder", label: "Lead Finder" },
-  { href: "/discovery-jobs", label: "Discovery Jobs" },
-  { href: "/companies", label: "Leads" },
-  { href: "/contacts", label: "Contacts" },
-  { href: "/email-discovery", label: "Email Discovery" },
-  { href: "/people-search", label: "People Search" },
-  { href: "/campaigns", label: "Campaigns" },
-  { href: "/sequences", label: "Sequences" },
-];
-
-const settingsChildren = [
-  { href: "/settings", label: "Overview", exact: true },
-  { href: "/settings/integrations", label: "Integrations" },
-  { href: "/settings/ai-agents", label: "AI Agents" },
-];
+import { PRIMARY_NAV, SETTINGS_NAV } from "@/lib/crm-logic";
 
 function isActive(pathname: string, href: string, exact?: boolean): boolean {
-  if (exact) {
-    return pathname === href;
-  }
+  if (exact) return pathname === href;
   return pathname === href || pathname.startsWith(`${href}/`);
-}
-
-function isSettingsSection(pathname: string): boolean {
-  return pathname === "/settings" || pathname.startsWith("/settings/");
 }
 
 export function Sidebar() {
   const pathname = usePathname();
-  const inSettings = isSettingsSection(pathname);
+  const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
   const [settingsOpen, setSettingsOpen] = useState(inSettings);
 
   useEffect(() => {
-    if (inSettings) {
-      setSettingsOpen(true);
-    }
+    if (inSettings) setSettingsOpen(true);
   }, [inSettings]);
 
   return (
     <aside className="sidebar">
-      <div className="brand">
-        Pom<span>Lead</span>
-      </div>
+      <div className="brand">Pom<span>Lead</span></div>
       <nav>
-        {topLinks.map((l) => {
-          const active = l.exact
-            ? pathname === l.href
-            : pathname === l.href || pathname.startsWith(`${l.href}/`);
+        {PRIMARY_NAV.map((link) => {
+          const active = isActive(pathname, link.href, "exact" in link ? link.exact : false);
           return (
-            <Link key={l.href} href={l.href} className={`nav-link${active ? " active" : ""}`}>
-              {l.label}
+            <Link key={link.href} href={link.href} className={`nav-link${active ? " active" : ""}`}>
+              {link.label}
             </Link>
           );
         })}
-
         <div className={`nav-group${inSettings ? " active" : ""}`}>
           <div className="nav-group-header">
-            <Link href="/settings" className={`nav-link nav-link-parent${inSettings ? " active" : ""}`}>
-              Settings
-            </Link>
-            <button
-              type="button"
-              className="nav-group-toggle"
-              aria-expanded={settingsOpen}
-              aria-label={settingsOpen ? "Collapse Settings menu" : "Expand Settings menu"}
-              onClick={() => setSettingsOpen((o) => !o)}
-            >
+            <Link href="/settings" className={`nav-link nav-link-parent${inSettings ? " active" : ""}`}>Settings</Link>
+            <button type="button" className="nav-group-toggle" aria-expanded={settingsOpen} aria-label={settingsOpen ? "Collapse Settings menu" : "Expand Settings menu"} onClick={() => setSettingsOpen((open) => !open)}>
               {settingsOpen ? "▾" : "▸"}
             </button>
           </div>
           {settingsOpen ? (
             <div className="nav-submenu">
-              {settingsChildren.map((child) => {
-                const active = isActive(pathname, child.href, child.exact);
+              {SETTINGS_NAV.map((child) => {
+                const active = isActive(pathname, child.href, "exact" in child ? child.exact : false);
                 return (
-                  <Link
-                    key={child.href}
-                    href={child.href}
-                    className={`nav-link nav-sublink${active ? " active" : ""}`}
-                  >
+                  <Link key={child.href} href={child.href} className={`nav-link nav-sublink${active ? " active" : ""}`}>
                     {child.label}
                   </Link>
                 );
