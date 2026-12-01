@@ -98,6 +98,44 @@ async function listModels(apiKey) {
   });
 }
 
+async function runComplete(apiKey, modelId, system, user) {
+  const sections = [];
+  if (system && String(system).trim()) sections.push(String(system).trim());
+  if (user && String(user).trim()) sections.push(String(user).trim());
+  const prompt = sections.join("\n\n");
+  if (!prompt) {
+    throw new Error("Prompt is required");
+  }
+  if (MOCK) {
+    return {
+      ok: true,
+      mock: true,
+      text: `Hello, this is a mock LinkedIn outreach message for: ${prompt.slice(0, 80)}`,
+    };
+  }
+  return withRetry(async () => {
+    const { Agent } = await import("@cursor/sdk");
+    const options = {
+      apiKey,
+      cloud: { env: { type: "cloud" } },
+    };
+    if (modelId) {
+      options.model = { id: modelId };
+    }
+    const result = await Agent.prompt(prompt, options);
+    const text =
+      typeof result?.text === "string"
+        ? result.text
+        : typeof result?.output === "string"
+          ? result.output
+          : "";
+    if (!String(text).trim()) {
+      throw new Error("The Cursor agent returned an empty message");
+    }
+    return { ok: true, mock: false, text: String(text).trim() };
+  }, { attempts: 2 });
+}
+
 async function runAgentTest(apiKey, modelId, prompt) {
   if (MOCK) {
     return {
@@ -168,6 +206,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.url === "/internal/test") {
         const result = await runAgentTest(apiKey, data.model_id, data.prompt);
+        return json(res, 200, result);
+      }
+      if (req.url === "/internal/complete") {
+        const result = await runComplete(apiKey, data.model_id, data.system, data.user);
         return json(res, 200, result);
       }
       return json(res, 404, errorPayload("not_found", "Not found"));

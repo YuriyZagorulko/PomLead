@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+
+OUTREACH_ACTIVE_JOB_STATUSES = frozenset({"pending", "queued", "running"})
+OUTREACH_QUEUED_STALE = timedelta(minutes=10)
+OUTREACH_RUNNING_STALE = timedelta(minutes=45)
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
@@ -12,6 +16,10 @@ from sqlalchemy import Select, exists, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.crm_foundation import CrmCompany, CrmCompanyPerson, CrmCompanyProject, CrmPerson, CrmProject, CrmProjectPerson
+
+OUTREACH_MEMBER_SORTS = frozenset(
+    {"name", "position", "employer", "country", "linkedin", "verified", "status", "message"}
+)
 from app.models.crm_outreach import (
     OUTREACH_STATUSES,
     CrmOutreachCompany,
@@ -68,12 +76,17 @@ def update_company(session: Session, outreach_id: int, payload) -> CrmOutreachCo
     return row
 
 
-def add_people(session: Session, outreach_id: int, person_ids: list[int]) -> int:
+def add_people(session: Session, outreach_id: int, person_ids: list[int], filters: dict | None = None) -> dict[str, int]:
     _company(session, outreach_id)
     added = 0
-    for person_id in dict.fromkeys(person_ids):
+    skipped = 0
+    failed = 0
+    person_ids = dict.fromkeys(person_ids)  # deduplicate
+    for person_id in person_ids:
         if session.get(CrmPerson, person_id) is None:
-            raise HTTPException(status_code=422, detail=f"Person {person_id} was not found")
+            failed += 1
+            continue
+        # Check if already a member of this campaign
         exists_row = session.scalar(
             select(CrmOutreachMember.id).where(
                 CrmOutreachMember.outreach_company_id == outreach_id,
@@ -81,11 +94,25 @@ def add_people(session: Session, outreach_id: int, person_ids: list[int]) -> int
             )
         )
         if exists_row:
+            skipped += 1
             continue
+        # Apply filters
+        if filters:
+            person = session.get(CrmPerson, person_id)
+            # Check LinkedIn verification filter
+            if filters.get('linkedin') == 'verified' and not person.linkedin_url:
+                failed += 1
+                continue
+            if filters.get('linkedin') == 'unverified' and (not person.linkedin_url or not crm_outreach.linkedin_verified(person.linkedin_url)):
+                pass  # unverified is allowed
+            # Check industry filter
+            if filters.get('industry_id') and person.industry_id != filters['industry_id']:
+                failed += 1
+                continue
         session.add(CrmOutreachMember(outreach_company_id=outreach_id, person_id=person_id, status="not_contacted"))
         added += 1
     session.flush()
-    return added
+    return {"added": added, "skipped": skipped, "failed": failed}
 
 
 def remove_people(session: Session, outreach_id: int, person_ids: list[int]) -> int:
@@ -167,6 +194,79 @@ def member_query(outreach_id: int, filters) -> Select:
     return stmt.order_by(CrmPerson.full_name, CrmOutreachMember.id)
 
 
+def _current_employer_name(session: Session, person_id: int) -> str:
+    link = session.scalar(
+        select(CrmCompanyPerson)
+        .where(CrmCompanyPerson.person_id == person_id)
+        .options(selectinload(CrmCompanyPerson.company))
+        .order_by(CrmCompanyPerson.is_current.desc(), CrmCompanyPerson.id)
+    )
+    if link is None or link.company is None:
+        return ""
+    return link.company.name or ""
+
+
+def _has_outreach_message(session: Session, member_id: int) -> bool:
+    return (
+        session.scalar(
+            select(CrmOutreachMessage.id).where(
+                CrmOutreachMessage.member_id == member_id,
+                CrmOutreachMessage.kind == "outreach",
+                CrmOutreachMessage.is_current.is_(True),
+            )
+        )
+        is not None
+    )
+
+
+def sort_members(
+    session: Session,
+    rows: list[CrmOutreachMember],
+    sort: str = "name",
+    direction: str = "asc",
+) -> list[CrmOutreachMember]:
+    if sort not in OUTREACH_MEMBER_SORTS:
+        raise HTTPException(status_code=422, detail="Invalid sort field")
+    if direction not in {"asc", "desc"}:
+        raise HTTPException(status_code=422, detail="Invalid sort direction")
+    reverse = direction == "desc"
+    employer_cache: dict[int, str] = {}
+
+    def employer_name(person_id: int) -> str:
+        if person_id not in employer_cache:
+            employer_cache[person_id] = _current_employer_name(session, person_id)
+        return employer_cache[person_id]
+
+    message_cache: dict[int, bool] = {}
+
+    def has_message(member_id: int) -> bool:
+        if member_id not in message_cache:
+            message_cache[member_id] = _has_outreach_message(session, member_id)
+        return message_cache[member_id]
+
+    def sort_key(member: CrmOutreachMember):
+        person = member.person
+        if sort == "name":
+            return (person.full_name or "").casefold()
+        if sort == "position":
+            return (person.job_title or "").casefold()
+        if sort == "employer":
+            return employer_name(person.id).casefold()
+        if sort == "country":
+            return (person.country or "").casefold()
+        if sort == "linkedin":
+            return (person.linkedin_url or "").casefold()
+        if sort == "verified":
+            return 0 if linkedin_verified(person.linkedin_url) else 1
+        if sort == "status":
+            return member.status
+        if sort == "message":
+            return 0 if has_message(member.id) else 1
+        return (person.full_name or "").casefold()
+
+    return sorted(rows, key=sort_key, reverse=reverse)
+
+
 def resolve_members(session: Session, outreach_id: int, selection) -> list[CrmOutreachMember]:
     stmt = member_query(outreach_id, selection).options(selectinload(CrmOutreachMember.person))
     if selection.mode == "ids":
@@ -198,7 +298,93 @@ def _eligible(member: CrmOutreachMember, include_unverified: bool, kind: str) ->
     return True
 
 
+def reconcile_stale_outreach_jobs(session: Session, outreach_id: int | None = None) -> int:
+    now = datetime.now(timezone.utc)
+    stmt = select(CrmOutreachJob).where(CrmOutreachJob.status.in_(tuple(OUTREACH_ACTIVE_JOB_STATUSES)))
+    if outreach_id is not None:
+        stmt = stmt.where(CrmOutreachJob.outreach_company_id == outreach_id)
+    updated = 0
+    for job in session.scalars(stmt).all():
+        updated_at = job.updated_at if job.updated_at and job.updated_at.tzinfo else (job.updated_at.replace(tzinfo=timezone.utc) if job.updated_at else now)
+        limit = OUTREACH_RUNNING_STALE if job.status == "running" else OUTREACH_QUEUED_STALE
+        if now - updated_at <= limit:
+            continue
+        items = json.loads(job.items_json or "[]")
+        message = "Outreach job timed out before completing."
+        for item in items:
+            if item.get("status") == "pending":
+                item["status"] = "failed"
+                item["error"] = message
+        job.items_json = json.dumps(items)
+        job.status = "failed"
+        job.error_message = message
+        _recount(job, items)
+        updated += 1
+    if updated:
+        session.flush()
+    return updated
+
+
+def assert_members_not_generating(session: Session, outreach_id: int, member_ids: set[int]) -> None:
+    if not member_ids:
+        return
+    active = session.scalars(
+        select(CrmOutreachJob).where(
+            CrmOutreachJob.outreach_company_id == outreach_id,
+            CrmOutreachJob.status.in_(tuple(OUTREACH_ACTIVE_JOB_STATUSES)),
+        )
+    ).all()
+    for job in active:
+        for item in json.loads(job.items_json or "[]"):
+            if item.get("member_id") in member_ids and item.get("status") == "pending":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Message generation is already in progress for one or more selected people.",
+                )
+
+
+def queue_outreach_job(session: Session, job: CrmOutreachJob) -> CrmOutreachJob:
+    from app.tasks.crm_outreach import run_outreach_job
+
+    job_id = job.id
+    session.commit()
+    job = session.get(CrmOutreachJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=500, detail="Outreach job was not persisted")
+    try:
+        queued = run_outreach_job.delay(job.id)
+    except Exception as exc:
+        job.status = "failed"
+        job.error_message = "Outreach queue is unavailable"
+        session.commit()
+        raise HTTPException(status_code=503, detail="Outreach queue is unavailable") from exc
+    job.celery_task_id = queued.id
+    job.status = "queued"
+    session.commit()
+    return job
+
+
+def mark_job_dispatch_failure(session: Session, job_id: int, message: str) -> CrmOutreachJob | None:
+    job = session.get(CrmOutreachJob, job_id)
+    if job is None:
+        return None
+    if job.status not in OUTREACH_ACTIVE_JOB_STATUSES:
+        return job
+    items = json.loads(job.items_json or "[]")
+    for item in items:
+        if item.get("status") == "pending":
+            item["status"] = "failed"
+            item["error"] = message[:500]
+    job.items_json = json.dumps(items)
+    job.status = "failed"
+    job.error_message = message[:500]
+    _recount(job, items)
+    session.commit()
+    return job
+
+
 def create_job(session: Session, outreach_id: int, selection, *, inline: bool = False) -> CrmOutreachJob:
+    reconcile_stale_outreach_jobs(session, outreach_id)
     _company(session, outreach_id)
     rows = resolve_members(session, outreach_id, selection)
     if selection.kind == "followup":
@@ -215,6 +401,7 @@ def create_job(session: Session, outreach_id: int, selection, *, inline: bool = 
             skipped += 1
             continue
         items.append({"person_id": member.person_id, "member_id": member.id, "status": "pending", "error": None})
+    assert_members_not_generating(session, outreach_id, {int(item["member_id"]) for item in items})
     job = CrmOutreachJob(
         outreach_company_id=outreach_id,
         kind=selection.kind,
@@ -319,48 +506,113 @@ def execute_job(session: Session, job_id: int, complete: CompleteFn | None = Non
     if job is None or job.status in {"completed", "cancelled"}:
         return job
     job.status = "running"
+    job.error_message = None
     session.flush()
     company = _company(session, job.outreach_company_id)
-    items = json.loads(job.items_json)
-    for item in items:
-        if item["status"] == "generated":
-            continue
-        if item["status"] not in {"pending", "failed"}:
-            continue
-        member = session.get(CrmOutreachMember, item["member_id"])
-        person = session.get(CrmPerson, item["person_id"]) if member else None
-        try:
-            if member is None or person is None:
-                raise RuntimeError("Person is no longer in this outreach company")
-            if not _eligible(member, job.include_unverified, job.kind):
-                item["status"] = "skipped"
+    items = json.loads(job.items_json or "[]")
+    try:
+        for item in items:
+            if item["status"] == "generated":
                 continue
-            system, user = person_prompt(session, company, person, job.kind)
-            raw = _live_complete(session, system, user) if complete is None else complete(system, user)
-            text = " ".join(str(raw or "").split())
-            if not text:
-                raise RuntimeError("The model returned an empty message")
-            _store_message(session, member, job.kind, _stage_for(member, job.kind), text, source="ai")
-            item["status"] = "generated"
-            item["error"] = None
-        except Exception as exc:
-            item["status"] = "failed"
-            item["error"] = str(exc)[:500]
+            if item["status"] not in {"pending", "failed"}:
+                continue
+            member = session.get(CrmOutreachMember, item["member_id"])
+            person = session.get(CrmPerson, item["person_id"]) if member else None
+            try:
+                if member is None or person is None:
+                    raise RuntimeError("Person is no longer in this outreach company")
+                if not _eligible(member, job.include_unverified, job.kind):
+                    item["status"] = "skipped"
+                    continue
+                system, user = person_prompt(session, company, person, job.kind)
+                raw = _live_complete(session, system, user) if complete is None else complete(system, user)
+                text = " ".join(str(raw or "").split())
+                if not text:
+                    raise RuntimeError("The model returned an empty message")
+                _store_message(session, member, job.kind, _stage_for(member, job.kind), text, source="ai")
+                item["status"] = "generated"
+                item["error"] = None
+            except Exception as exc:
+                item["status"] = "failed"
+                item["error"] = str(exc)[:500]
+            _recount(job, items)
+            session.commit()
+    except Exception as exc:
+        job.error_message = str(exc)[:500]
+        for item in items:
+            if item.get("status") == "pending":
+                item["status"] = "failed"
+                item["error"] = job.error_message
+        job.items_json = json.dumps(items)
         _recount(job, items)
+        job.status = "failed"
         session.commit()
+        return job
     _recount(job, items)
-    job.status = "completed" if job.failed_count == 0 else "failed"
+    job.status = "completed" if job.failed_count == 0 and job.pending_count == 0 else "failed"
+    if job.failed_count and not job.error_message:
+        job.error_message = next((item.get("error") for item in items if item.get("status") == "failed" and item.get("error")), None)
     session.commit()
     return job
 
 
 def _live_complete(session: Session, system: str, user: str) -> str:
-    from app.discovery.ai_query_planner import _active_chat_config, _chat_complete
+    from app.discovery.ai_query_planner import complete_with_active_provider
 
-    active = _active_chat_config(session)
-    if active is None:
-        raise RuntimeError("No active chat AI provider is configured")
-    return _chat_complete(*active, system, user)
+    return complete_with_active_provider(session, system, user)
+
+
+def latest_outreach_job_items(session: Session, outreach_id: int) -> tuple[CrmOutreachJob | None, dict[int, dict]]:
+    job = session.scalar(
+        select(CrmOutreachJob)
+        .where(CrmOutreachJob.outreach_company_id == outreach_id, CrmOutreachJob.kind == "outreach")
+        .order_by(CrmOutreachJob.id.desc())
+        .limit(1)
+    )
+    if job is None:
+        return None, {}
+    items = {}
+    for raw in json.loads(job.items_json or "[]"):
+        if raw.get("member_id") is not None:
+            items[int(raw["member_id"])] = raw
+    return job, items
+
+
+def member_message_out(
+    session: Session,
+    member: CrmOutreachMember,
+    *,
+    job: CrmOutreachJob | None = None,
+    job_item: dict | None = None,
+) -> dict:
+    current = session.scalar(
+        select(CrmOutreachMessage).where(
+            CrmOutreachMessage.member_id == member.id,
+            CrmOutreachMessage.kind == "outreach",
+            CrmOutreachMessage.is_current.is_(True),
+        )
+    )
+    generation_status = "none"
+    generation_error = None
+    if current is not None:
+        generation_status = "generated"
+    elif job_item is not None:
+        item_status = job_item.get("status")
+        if item_status == "failed":
+            generation_status = "failed"
+            generation_error = job_item.get("error")
+        elif item_status == "pending" and job is not None and job.status in {"pending", "queued", "running"}:
+            generation_status = "pending"
+        elif item_status == "generated":
+            generation_status = "generated"
+    return {
+        "message_id": current.id if current else None,
+        "message_body": current.body if current else None,
+        "message_version": current.version if current else None,
+        "message_generated": current is not None,
+        "generation_status": generation_status,
+        "generation_error": generation_error,
+    }
 
 
 def _store_message(session: Session, member: CrmOutreachMember, kind: str, stage: int, body: str, source: str) -> CrmOutreachMessage:
@@ -384,6 +636,7 @@ def _recount(job: CrmOutreachJob, items: list[dict]) -> None:
 
 
 def retry_failed(session: Session, job_id: int, *, inline: bool = False) -> CrmOutreachJob:
+    reconcile_stale_outreach_jobs(session)
     job = session.get(CrmOutreachJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -424,7 +677,45 @@ def open_linkedin(session: Session, member_id: int) -> dict:
     if company.mark_open_as_reached and member.status == "not_contacted" and linkedin_verified(member.person.linkedin_url):
         set_status(session, member.id, "connection_requested", source="linkedin_open")
         changed = True
+    else:
+        session.add(
+            CrmOutreachStatusEvent(member_id=member.id, status=member.status, source="linkedin_open")
+        )
+        session.flush()
     return {"linkedin_url": member.person.linkedin_url, "status": member.status, "status_changed": changed}
+
+
+def track_visit(session: Session, person_id: int, linkedin_url: str) -> dict:
+    """Track a LinkedIn profile visit event."""
+    from app.models.crm_outreach import CrmOutreachMember
+    from sqlalchemy import select
+
+    # Find the outreach member record
+    member_row = session.scalar(
+        select(CrmOutreachMember)
+        .where(CrmOutreachMember.person_id == person_id)
+        .options(selectinload(CrmOutreachMember.person))
+    )
+    if member_row is None:
+        return {"error": "Member not found in any campaign"}
+    
+    # Create the visit event
+    event = CrmOutreachStatusEvent(
+        member_id=member_row.id,
+        status="visited",
+        source="profile_click",
+    )
+    session.add(event)
+    session.flush()
+    
+    return {
+        "member_id": member_row.id,
+        "person_id": member_row.person_id,
+        "linkedin_url": member_row.person.linkedin_url,
+        "event_type": "visited",
+        "created_at": event.created_at.isoformat() if event.created_at else None,
+    }
+
 
 
 def edit_message(session: Session, message_id: int, body: str) -> CrmOutreachMessage:

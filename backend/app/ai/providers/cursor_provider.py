@@ -116,6 +116,21 @@ class CursorProvider:
             return False, "Model ID is required"
         return True, None
 
+    def complete(self, system: str, user: str, model_id: str | None) -> str:
+        data = self._post(
+            "/internal/complete",
+            {
+                "api_key": self.api_key,
+                "model_id": model_id,
+                "system": system,
+                "user": user,
+            },
+        )
+        text = str(data.get("text") or "").strip()
+        if not text:
+            raise AIProviderError("empty_response", "The Cursor agent returned an empty message")
+        return text
+
     def test_connection(self, ctx: ProviderConfigContext) -> AIConnectionTestResult:
         model = ctx.effective_model()
         try:
@@ -138,6 +153,10 @@ class CursorProvider:
 
 
 class MockCursorProvider(CursorProvider):
+    def complete(self, system: str, user: str, model_id: str | None) -> str:
+        who = user[:60] if user else "contact"
+        return f"Hello — I noticed your work ({who}). I'd like to connect about a relevant opportunity."
+
     def test_connection(self, ctx: ProviderConfigContext) -> AIConnectionTestResult:
         model = ctx.effective_model() or "auto-smart"
         return AIConnectionTestResult(

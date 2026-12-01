@@ -70,6 +70,11 @@ class MemberOut(BaseModel):
     linkedin_verified: bool
     status: str
     message_generated: bool
+    message_id: int | None = None
+    message_body: str | None = None
+    message_version: int | None = None
+    generation_status: str = "none"
+    generation_error: str | None = None
 
 
 class MessageOut(BaseModel):
@@ -112,3 +117,6 @@ class AddPeople(BaseModel):
     q: str | None = None
     all_verified: bool = False
     linkedin: str = "verified"
+    include_unverified: bool = False
+    industry_id: int | None = None
+    tag_ids: list[int] = Field(default_factory=list)

@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TagBadge, TagFilter } from "@/components/crm/tags";
 import { PersonExtras, PersonIdentity } from "@/components/crm/forms";
 import { Banners, Modal, Pager, StatusBadge } from "@/components/crm/ui";
 import { apiFetch } from "@/lib/api";
-import { CompanyListItem, Page, PersonListItem, crmPath, downloadCsv, importCsv } from "@/lib/crm";
+import { Page, PersonListItem, crmPath, downloadCsv, importCsv } from "@/lib/crm";
 import { PersonFormState, emptyPersonForm, parseTagQuery, personPayload, toQuery } from "@/lib/crm-logic";
 
 export default function PeoplePage() {
@@ -28,6 +28,9 @@ export default function PeoplePage() {
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<PersonFormState>(emptyPersonForm());
   const [pendingDelete, setPendingDelete] = useState<PersonListItem | null>(null);
+  const [selection, setSelection] = useState<Set<number>>(new Set());
+  const [selectionMode, setSelectionMode] = useState<"current" | "all">("current");
+  const [selectionCount, setSelectionCount] = useState(0);
   const tagKey = `${tagState.ids.join(",")}|${tagState.match}`;
   const seenTagKey = useRef(tagKey);
 
@@ -45,7 +48,19 @@ export default function PeoplePage() {
     setLoading(true);
     setError(null);
     try {
-      const query = new URLSearchParams(toQuery({ page: requestPage, page_size: 20, search, country, job_title: jobTitle, company_id: companyId, sort, direction, tag_match: tagState.match }));
+      const query = new URLSearchParams(
+        toQuery({
+          page: requestPage,
+          page_size: 20,
+          search,
+          country,
+          job_title: jobTitle,
+          company_id: companyId,
+          sort,
+          direction,
+          tag_match: tagState.match,
+        })
+      );
       tagState.ids.forEach((id) => query.append("tag_id", id));
       setData(await apiFetch<Page<PersonListItem>>(`/api/v1/crm/people?${query.toString()}`));
     } catch (err) {
@@ -63,6 +78,13 @@ export default function PeoplePage() {
     setDirection(sort === field && direction === "asc" ? "desc" : "asc");
     setSort(field);
     setPage(1);
+    // Clear selection when sorting changes
+    setSelection(new Set());
+    setSelectionMode("current");
+    setSelectionCount(0);
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("people_selection");
+    }
   }
 
   async function onCreate(event: FormEvent) {
@@ -83,95 +105,348 @@ export default function PeoplePage() {
     }
   }
 
+  function toggleSelection(personId: number) {
+    setSelection((prev) => {
+      const newSet = new Set(prev);
+      if (newSet.has(personId)) {
+        newSet.delete(personId);
+      } else {
+        newSet.add(personId);
+      }
+      return newSet;
+    });
+    setSelectionCount(selection.size);
+  }
+
+  async function selectAllMatching() {
+    setSelectionMode("all");
+  }
+
+  function deselectAll() {
+    setSelection(new Set());
+    setSelectionMode("current");
+    setSelectionCount(0);
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("people_selection");
+    }
+  }
+
+  function toggleSelectionMode(mode: "current" | "all") {
+    if (mode === "current") {
+      setSelectionMode("current");
+      setSelection(new Set());
+      setSelectionCount(0);
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("people_selection");
+      }
+    } else {
+      setSelectionMode("all");
+    }
+  }
+
+  const currentPagePersonIds = useMemo(() => {
+    if (!data || !data.items) return new Set<number>();
+    return new Set(data.items.map((p) => p.id));
+  }, [data]);
+
+  const handleRowClick = (personId: number, linkedinUrl: string | null) => {
+    if (linkedinUrl && linkedinUrl.trim()) {
+      window.open(linkedinUrl, "_blank", { rel: "noopener noreferrer" });
+      trackVisit(personId, linkedinUrl);
+    }
+    toggleSelection(personId);
+  };
+
+  async function trackVisit(personId: number, linkedinUrl: string) {
+    try {
+      await apiFetch("/api/v1/crm/outreach/track-visit", {
+        method: "POST",
+        body: JSON.stringify({ person_id: personId, linkedin_url: linkedinUrl }),
+      });
+    } catch (err) {
+      console.error("Failed to track visit:", err);
+    }
+  }
+
+  const selectedPeopleInfo = useMemo(() => {
+    if (selectionMode === "all") {
+      return { mode: "all", count: selectionCount };
+    }
+    return { mode: "current", ids: Array.from(selection) };
+  }, [selectionMode, selectionCount]);
+
+  const handlePageSizeChange = (newPageSize: number) => {
+    setPage(1);
+    setSelection(new Set());
+    setSelectionMode("current");
+    setSelectionCount(0);
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("people_selection");
+    }
+    load();
+  };
+
+  async function generateMessages() {
+    if (selectionCount === 0) return;
+
+    let personIds: number[] | undefined;
+    let mode: string;
+
+    if (selectionMode === "all") {
+      mode = "matching";
+      personIds = undefined;
+    } else {
+      personIds = Array.from(selection);
+      mode = "ids";
+    }
+
+    try {
+      const response = await apiFetch("/api/v1/crm/outreach/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          mode,
+          person_ids: personIds,
+          kind: "outreach",
+          inline: false,
+        }),
+      });
+      setSuccess("Message generation started.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate messages");
+    }
+  }
+
+  useEffect(() => {
+    const saved = typeof window !== "undefined" ? localStorage.getItem("people_selection") : null;
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        setSelection(new Set(parsed.ids || []));
+        setSelectionMode(parsed.mode || "current");
+        setSelectionCount(parsed.count || 0);
+      } catch {
+        setSelection(new Set());
+        setSelectionMode("current");
+        setSelectionCount(0);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem(
+        "people_selection",
+        JSON.stringify({
+          mode: selectionMode,
+          ids: Array.from(selection),
+          count: selectionCount,
+        })
+      );
+    }
+  }, [selection, selectionMode, selectionCount]);
+
   return (
-    <div className="page-wide">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">People</h1>
-          <p className="page-subtitle">One record per person, even when they work with several companies or projects.</p>
-        </div>
-        <div className="row-actions">
-          <button type="button" className="btn" onClick={() => setFormOpen(true)}>New person</button>
-          <button type="button" className="btn secondary" onClick={() => downloadCsv(crmPath("/api/v1/crm/people/export/csv", { search, country, job_title: jobTitle, company_id: companyId, sort, direction }), "people.csv").catch((err: unknown) => setError(err instanceof Error ? err.message : "Export failed"))}>Export CSV</button>
-          <label className="btn secondary file-btn">
-            Import CSV
-            <input type="file" accept=".csv,text/csv" hidden onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (!file) return;
-              importCsv("/api/v1/crm/people/import/csv", file)
-                .then((result) => {
-                  setSuccess(`Imported ${result.created} people. Skipped ${result.skipped}.`);
-                  if (result.errors[0]) setError(`Row ${result.errors[0].row}: ${result.errors[0].message}`);
-                  return load();
-                })
-                .catch((err: unknown) => setError(err instanceof Error ? err.message : "Import failed"));
-              event.target.value = "";
-            }} />
-          </label>
+    <div className="min-h-screen bg-background text-foreground">
+      <div className="max-w-7xl mx-auto py-6">
+        <h1 className="text-2xl font-bold mb-4">People</h1>
+
+        <div className="card z-0">
+          <div className="card-body">
+            <div className="table-responsive">
+              {loading ? (
+                <p className="empty">Loading people&hellip;</p>
+              ) : null}
+              {!loading && data && data.items.length === 0 ? (
+                <p className="empty">No people match these filters.</p>
+              ) : null}
+              {data && data.items.length > 0 ? (
+                <div className="table-wrap panel">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>
+                          <div className="form-check">
+                            <input
+                              type="checkbox"
+                              className="form-check-input"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (selectionMode === "all") {
+                                  if (selectionCount > 0) {
+                                    deselectAll();
+                                  } else {
+                                    selectAllMatching();
+                                  }
+                                } else {
+                                  const currentIds = currentPagePersonIds;
+                                  setSelection(currentIds);
+                                  setSelectionCount(currentIds.size);
+                                  setSelectionMode("current");
+                                }
+                              }}
+                              checked={selectionMode === "all" ? selectionCount > 0 : selection.size > 0}
+indeterminate={selectionMode === "all" && selectionCount > 0 && selectionCount < (data?.total || 0) ? true : undefined}
+                            />
+                          </div>
+                        </th>
+                        <th>
+                          <div className="form-check">
+                            <button type="button" className="th-sort" onClick={() => toggleSort("full_name")}>
+                              Name
+                              {sort === "full_name" && direction && (
+                                <span className="sort-icon">
+                                  {direction === "asc" ? "&uarr;" : "&darr;"}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        </th>
+                        <th>
+                          <div className="form-check">
+                            <button type="button" className="th-sort" onClick={() => toggleSort("job_title")}>
+                              Title
+                              {sort === "job_title" && direction && (
+                                <span className="sort-icon">
+                                  {direction === "asc" ? "&uarr;" : "&darr;"}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        </th>
+                        <th>Email</th>
+                        <th>
+                          <div className="form-check">
+                            <button type="button" className="th-sort" onClick={() => toggleSort("country")}>
+                              Country
+                              {sort === "country" && direction && (
+                                <span className="sort-icon">
+                                  {direction === "asc" ? "&uarr;" : "&darr;"}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        </th>
+                        <th>Employer</th>
+                        <th>LinkedIn</th>
+                        <th>Verified</th>
+                        <th>Status</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.items.map((person) => {
+                        const isSelected = selection.has(person.id);
+                        const isLinkedInValid = person.linkedin_url && person.linkedin_url.trim();
+
+                        return (
+                          <tr
+                            key={person.id}
+                            onClick={() => handleRowClick(person.id, person.linkedin_url)}
+                          >
+                            <td>
+                              <div className="form-check">
+                                <input
+                                  type="checkbox"
+                                  className="form-check-input"
+                                  checked={isSelected}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSelection(person.id);
+                                  }}
+                                />
+                              </div>
+                            </td>
+                            <td>{person.full_name}</td>
+                            <td>{person.job_title || "&mdash;"}</td>
+                            <td>
+                              {person.primary_email || "&mdash;"}{person.primary_email ? (
+                                <div className="cell-sub">
+                                  {person.primary_email_status.replace(/_/g, " ")}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td>{person.country || "&mdash;"}</td>
+                            <td>
+              {person.companies.map((c) => c.name).join(", ") || "&mdash;"}
+            </td>
+            <td>
+              {isLinkedInValid ? (
+                <a
+                  href={person.linkedin_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline text-primary"
+                >
+                  {person.linkedin_url}
+                </a>
+              ) : (
+                <span className="text-muted-foreground">&mdash;</span>
+              )}
+            </td>
+            <td>
+              {person.linkedin_url && person.linkedin_url.trim()
+                ? <StatusBadge status="verified" />
+                : <span className="text-muted-foreground">&mdash;</span>}
+            </td>
+            <td>
+              <span className={person.data_status === "confirmed" ? "badge ok" : "badge warn"}>
+                {person.data_status || "&mdash;"}
+</span>
+            </td>
+            <td>
+              <button
+                type="button"
+                className="btn danger btn-sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPendingDelete(person);
+                }}
+              >
+                Delete
+              </button>
+            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <Pager
+                    page={data?.page || 1}
+                    pageSize={data?.page_size || 20}
+                    total={data?.total || 0}
+                    onPage={setPage}
+                    onPageSizeChange={handlePageSizeChange}
+                  />
+                </div>
+              ) : null}
+              {formOpen ? (
+                <Modal title="New person" onClose={() => setFormOpen(false)}>
+                  <form onSubmit={onCreate}>
+                    <PersonIdentity form={form} onChange={setForm} />
+                    <PersonExtras form={form} onChange={setForm} />
+                    <button type="submit" className="btn">Create person</button>
+                  </form>
+                </Modal>
+              ) : null}
+              {pendingDelete ? (
+                <Modal title="Delete person" onClose={() => setPendingDelete(null)}>
+                  <p>
+                    Delete {pendingDelete.full_name}? Companies and projects stay in the CRM.
+                  </p>
+                  <button type="button" className="btn danger" onClick={async () => {
+                    await apiFetch(`/api/v1/crm/people/${pendingDelete.id}`, { method: "DELETE" });
+                    setPendingDelete(null);
+                    setSuccess("Person deleted.");
+                    await load();
+                  }}>
+                    Delete person
+                  </button>
+                </Modal>
+              ) : null}
+            </div>
+          </div>
         </div>
       </div>
-      <Banners error={error} success={success} />
-      <div className="toolbar">
-        <input className="grow" placeholder="Search name, title, email, or LinkedIn" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
-        <input placeholder="Country" value={country} onChange={(event) => { setCountry(event.target.value); setPage(1); }} />
-        <input placeholder="Job title" value={jobTitle} onChange={(event) => { setJobTitle(event.target.value); setPage(1); }} />
-        <TagFilter />
-        <select value={companyId} onChange={(event) => { setCompanyId(event.target.value); setPage(1); }}>
-          <option value="">All companies</option>
-          {companies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </div>
-      {loading ? <p className="empty">Loading people…</p> : null}
-      {!loading && data && data.items.length === 0 ? <p className="empty">No people match these filters.</p> : null}
-      {data && data.items.length > 0 ? (
-        <div className="table-wrap panel">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th><button type="button" className="th-sort" onClick={() => toggleSort("full_name")}>Name</button></th>
-                <th><button type="button" className="th-sort" onClick={() => toggleSort("job_title")}>Title</button></th>
-                <th>Email</th>
-                <th><button type="button" className="th-sort" onClick={() => toggleSort("country")}>Country</button></th>
-                <th>Companies</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((person) => (
-                <tr key={person.id}>
-                  <td><Link href={`/people/${person.id}`}>{person.full_name}</Link><div className="tag-row">{(person.tags || []).map((tag) => <TagBadge key={tag.id} tag={tag} />)}</div></td>
-                  <td>{person.job_title || "—"}</td>
-                  <td>{person.primary_email || "—"}{person.primary_email ? <div className="cell-sub">{person.primary_email_status.replace(/_/g, " ")}</div> : null}</td>
-                  <td>{person.country || "—"}</td>
-                  <td>{person.companies.map((company) => company.name).join(", ") || "—"}</td>
-                  <td><StatusBadge status={person.data_status} /> <button type="button" className="btn danger btn-sm" onClick={() => setPendingDelete(person)}>Delete</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <Pager page={data.page} pageSize={data.page_size} total={data.total} onPage={setPage} />
-        </div>
-      ) : null}
-      {formOpen ? (
-        <Modal title="New person" onClose={() => setFormOpen(false)}>
-          <form onSubmit={onCreate}>
-            <PersonIdentity form={form} onChange={setForm} />
-            <PersonExtras form={form} onChange={setForm} />
-            <button type="submit" className="btn">Create person</button>
-          </form>
-        </Modal>
-      ) : null}
-      {pendingDelete ? (
-        <Modal title="Delete person" onClose={() => setPendingDelete(null)}>
-          <p>Delete {pendingDelete.full_name}? Companies and projects stay in the CRM.</p>
-          <button type="button" className="btn danger" onClick={async () => {
-            await apiFetch(`/api/v1/crm/people/${pendingDelete.id}`, { method: "DELETE" });
-            setPendingDelete(null);
-            setSuccess("Person deleted.");
-            await load();
-          }}>Delete person</button>
-        </Modal>
-      ) : null}
     </div>
   );
 }

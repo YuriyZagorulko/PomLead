@@ -742,9 +742,35 @@ label.form-field {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  flex-wrap: wrap;
   margin-top: 1rem;
   color: var(--muted);
   font-size: 0.85rem;
+}
+
+.pagination .page-num.active {
+  pointer-events: none;
+}
+
+.pagination-size select {
+  margin-left: 0.25rem;
+}
+
+.sort-icon {
+  margin-left: 0.35rem;
+  opacity: 0.85;
+}
+
+.message-cell {
+  min-width: 12rem;
+  max-width: 22rem;
+}
+
+.message-cell p {
+  margin: 0.25rem 0;
+  white-space: pre-wrap;
+  font-size: 0.82rem;
+  line-height: 1.35;
 }
 
 .badge {

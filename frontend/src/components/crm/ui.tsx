@@ -68,24 +68,55 @@ export function Pager({
   pageSize,
   total,
   onPage,
+  pageSizes,
+  onPageSize,
 }: {
   page: number;
   pageSize: number;
   total: number;
   onPage: (page: number) => void;
+  pageSizes?: number[];
+  onPageSize?: (pageSize: number) => void;
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
+  const windowStart = Math.max(1, Math.min(page - 2, pages - 4));
+  const windowEnd = Math.min(pages, windowStart + 4);
+  const numbered: number[] = [];
+  for (let n = windowStart; n <= windowEnd; n += 1) numbered.push(n);
+
   return (
     <div className="pagination">
       <button type="button" className="btn secondary btn-sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>
         Previous
       </button>
+      {numbered.map((n) => (
+        <button
+          key={n}
+          type="button"
+          className={n === page ? "btn btn-sm page-num active" : "btn secondary btn-sm page-num"}
+          onClick={() => onPage(n)}
+        >
+          {n}
+        </button>
+      ))}
       <span>
-        Page {page} of {pages} · {total} records
+        Page {page} of {pages} · {total} {total === 1 ? "record" : "records"}
       </span>
       <button type="button" className="btn secondary btn-sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>
         Next
       </button>
+      {pageSizes && onPageSize ? (
+        <label className="pagination-size">
+          Per page{" "}
+          <select value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))}>
+            {pageSizes.map((size) => (
+              <option key={size} value={size}>
+                {size}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
     </div>
   );
 }

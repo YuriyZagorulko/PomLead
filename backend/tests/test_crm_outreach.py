@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
 from httpx import AsyncClient
 
 from app.models.crm_foundation import CrmCompany, CrmCompanyPerson, CrmPerson
@@ -154,3 +155,67 @@ async def test_outreach_api_filters_selection_and_open(async_client: AsyncClient
     second = await async_client.post("/api/v1/crm/outreach/companies", json={"name": "Other"})
     empty = await async_client.get(f"/api/v1/crm/outreach/companies/{second.json()['id']}/people?linkedin=any")
     assert empty.json()["total"] == 0
+
+
+def test_outreach_member_sort_whitelist(db_session):
+    outreach = crm_outreach.create_company(db_session, OutreachCompanyCreate(name="Sort"))
+    zed = CrmPerson(full_name="Zed", linkedin_url="https://www.linkedin.com/in/zed", primary_email_status="not_found", data_status="unconfirmed", country="Zambia")
+    amy = CrmPerson(full_name="Amy", linkedin_url="https://www.linkedin.com/in/amy", primary_email_status="not_found", data_status="unconfirmed", country="Austria")
+    db_session.add_all([zed, amy])
+    db_session.flush()
+    crm_outreach.add_people(db_session, outreach.id, [zed.id, amy.id])
+    rows = crm_outreach.resolve_members(db_session, outreach.id, _selection(mode="matching", linkedin="any"))
+    by_name = crm_outreach.sort_members(db_session, rows, sort="name", direction="asc")
+    assert by_name[0].person.full_name == "Amy"
+    with pytest.raises(HTTPException):
+        crm_outreach.sort_members(db_session, rows, sort="unknown", direction="asc")
+
+
+def test_queue_outreach_job_commits_before_dispatch(db_session, monkeypatch):
+    outreach = crm_outreach.create_company(db_session, OutreachCompanyCreate(name="Queue", outreach_instructions="Hello."))
+    person = CrmPerson(
+        full_name="Queue Pat",
+        linkedin_url="https://www.linkedin.com/in/queue-pat",
+        primary_email_status="not_found",
+        data_status="unconfirmed",
+    )
+    db_session.add(person)
+    db_session.flush()
+    crm_outreach.add_people(db_session, outreach.id, [person.id])
+    job = crm_outreach.create_job(db_session, outreach.id, _selection(mode="matching", linkedin="any"))
+    seen = {"visible": False}
+
+    class _Result:
+        id = "celery-task-id"
+
+    def _delay(job_id: int):
+        row = db_session.get(__import__("app.models.crm_outreach", fromlist=["CrmOutreachJob"]).CrmOutreachJob, job_id)
+        seen["visible"] = row is not None
+        return _Result()
+
+    monkeypatch.setattr("app.tasks.crm_outreach.run_outreach_job.delay", _delay)
+    queued = crm_outreach.queue_outreach_job(db_session, job)
+    assert seen["visible"] is True
+    assert queued.status == "queued"
+    assert queued.celery_task_id == "celery-task-id"
+
+
+def test_open_linkedin_logs_each_visit(db_session):
+    outreach = crm_outreach.create_company(
+        db_session,
+        OutreachCompanyCreate(name="Opens", mark_open_as_reached=False),
+    )
+    person = CrmPerson(
+        full_name="Repeat Open",
+        linkedin_url="https://www.linkedin.com/in/repeat",
+        primary_email_status="not_found",
+        data_status="unconfirmed",
+    )
+    db_session.add(person)
+    db_session.flush()
+    crm_outreach.add_people(db_session, outreach.id, [person.id])
+    member = outreach.members[0]
+    crm_outreach.open_linkedin(db_session, member.id)
+    crm_outreach.open_linkedin(db_session, member.id)
+    events = db_session.query(CrmOutreachStatusEvent).filter_by(member_id=member.id, source="linkedin_open").all()
+    assert len(events) == 2

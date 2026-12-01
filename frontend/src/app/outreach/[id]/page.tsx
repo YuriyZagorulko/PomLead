@@ -1,8 +1,8 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { Banners } from "@/components/crm/ui";
+import { Banners, Pager } from "@/components/crm/ui";
 import { apiFetch } from "@/lib/api";
 import { useLookups } from "@/components/crm/useLookups";
 import { OUTREACH_STATUSES, outreachGenerateLabel } from "@/lib/crm-logic";
@@ -31,6 +31,11 @@ type Member = {
   linkedin_verified: boolean;
   status: string;
   message_generated: boolean;
+  message_id: number | null;
+  message_body: string | null;
+  message_version: number | null;
+  generation_status: "none" | "generated" | "pending" | "failed";
+  generation_error: string | null;
 };
 type Message = {
   id: number;
@@ -47,8 +52,71 @@ type Message = {
 };
 type Job = { id: number; status: string; total: number; generated: number; failed: number; pending: number; skipped: number };
 type Filters = { linkedin: string; q: string; job_title: string; country: string; company: string; industry_id: string; tag_id: string; status: string; contacted: string; generated: string };
+type SortField = "name" | "position" | "employer" | "country" | "linkedin" | "verified" | "status" | "message";
 
 const emptyFilters: Filters = { linkedin: "verified", q: "", job_title: "", country: "", company: "", industry_id: "", tag_id: "", status: "", contacted: "", generated: "" };
+const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+const MESSAGE_PREVIEW_LEN = 120;
+
+function SortLabel({ field, label, sort, direction, onSort }: { field: SortField; label: string; sort: SortField; direction: "asc" | "desc"; onSort: (field: SortField) => void }) {
+  return (
+    <button type="button" className="th-sort" onClick={() => onSort(field)}>
+      {label}
+      {sort === field ? <span className="sort-icon">{direction === "asc" ? "↑" : "↓"}</span> : null}
+    </button>
+  );
+}
+
+function MessageCell({
+  person,
+  onRetry,
+}: {
+  person: Member;
+  onRetry: (personId: number) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const body = person.message_body || "";
+
+  if (person.generation_status === "pending") {
+    return (
+      <div className="message-cell">
+        <span className="badge">Generating…</span>
+      </div>
+    );
+  }
+
+  if (person.generation_status === "failed") {
+    return (
+      <div className="message-cell">
+        <span className="badge warn">Failed</span>
+        {person.generation_error ? <p className="cell-sub">{person.generation_error}</p> : null}
+        <button type="button" className="btn secondary btn-sm" onClick={() => onRetry(person.person_id)}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!body) {
+    return <span className="cell-sub">Not generated</span>;
+  }
+
+  const preview = body.length > MESSAGE_PREVIEW_LEN ? `${body.slice(0, MESSAGE_PREVIEW_LEN)}…` : body;
+  return (
+    <div className="message-cell">
+      <span className="cell-sub">v{person.message_version ?? 1}</span>
+      <p>{expanded ? body : preview}</p>
+      <div className="row-actions">
+        <button type="button" className="btn secondary btn-sm" onClick={() => setExpanded((value) => !value)}>
+          {expanded ? "Collapse" : "View full"}
+        </button>
+        <button type="button" className="btn secondary btn-sm" onClick={() => void navigator.clipboard.writeText(body)}>
+          Copy
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export default function OutreachCompanyPage() {
   const params = useParams<{ id: string }>();
@@ -73,6 +141,10 @@ export default function OutreachCompanyPage() {
   const [stats, setStats] = useState<Record<string, number>>({});
   const [tags, setTags] = useState<Tag[]>([]);
   const [tagId, setTagId] = useState("");
+  const [currentPageSize, setCurrentPageSize] = useState(50);
+  const [sort, setSort] = useState<SortField>("name");
+  const [direction, setDirection] = useState<"asc" | "desc">("asc");
+  const headerCheckboxRef = useRef<HTMLInputElement>(null);
   const [addQuery, setAddQuery] = useState("");
   const [statusValue, setStatusValue] = useState("connection_requested");
   const [error, setError] = useState<string | null>(null);
@@ -80,10 +152,10 @@ export default function OutreachCompanyPage() {
 
   const selection = useCallback(() => ({
     mode: mode || "ids",
-    person_ids: mode === "ids" || mode === "page" ? picked : [],
+    person_ids: mode === "matching" ? [] : mode === "page" ? [] : picked,
     excluded_ids: excluded,
     page,
-    page_size: 50,
+    page_size: currentPageSize,
     linkedin: filters.linkedin,
     q: filters.q || null,
     job_title: filters.job_title || null,
@@ -97,45 +169,98 @@ export default function OutreachCompanyPage() {
     include_unverified: filters.linkedin !== "verified",
     regenerate,
     kind: "outreach",
-  }), [excluded, filters, mode, page, picked, regenerate]);
+  }), [currentPageSize, excluded, filters, mode, page, picked, regenerate]);
+
+  const pagePersonIds = useMemo(() => people.map((person) => person.person_id), [people]);
+
+  const checked = useCallback(
+    (personId: number) => (mode === "matching" ? !excluded.includes(personId) : picked.includes(personId)),
+    [excluded, mode, picked]
+  );
+
+  const allPageChecked = useMemo(
+    () => pagePersonIds.length > 0 && pagePersonIds.every((personId) => checked(personId)),
+    [checked, pagePersonIds]
+  );
+
+  const somePageChecked = useMemo(
+    () => pagePersonIds.some((personId) => checked(personId)) && !allPageChecked,
+    [allPageChecked, checked, pagePersonIds]
+  );
+
+  useEffect(() => {
+    const input = headerCheckboxRef.current;
+    if (input) input.indeterminate = somePageChecked;
+  }, [somePageChecked, people]);
 
   const loadPeople = useCallback(async () => {
-    const query = new URLSearchParams({ page: String(page), page_size: "50", linkedin: filters.linkedin });
+    const query = new URLSearchParams({
+      page: String(page),
+      page_size: String(currentPageSize),
+      linkedin: filters.linkedin,
+      sort: sort || "name",
+      direction: direction,
+    });
     for (const key of ["q", "job_title", "country", "company", "industry_id", "status", "contacted", "generated", "tag_id"] as const) {
       if (filters[key]) query.set(key, filters[key]);
     }
     const payload = await apiFetch<{ total: number; items: Member[] }>(`/api/v1/crm/outreach/companies/${id}/people?${query}`);
     setPeople(payload.items);
     setTotal(payload.total);
-  }, [filters, id, page]);
+  }, [filters, id, page, currentPageSize, sort, direction]);
 
-  const load = useCallback(async () => {
+  const loadMeta = useCallback(async () => {
     try {
       setCompany(await apiFetch<Company>(`/api/v1/crm/outreach/companies/${id}`));
       const jobs = await apiFetch<Job[]>(`/api/v1/crm/outreach/companies/${id}/jobs`);
       setJob(jobs[0] || null);
       setStats(await apiFetch<Record<string, number>>(`/api/v1/crm/outreach/companies/${id}/stats`));
-      if (tab === "messages") {
-        const payload = await apiFetch<{ items: Message[] }>(`/api/v1/crm/outreach/companies/${id}/messages`);
-        setMessages(payload.items);
-      }
-      if (tab === "followups") {
-        const payload = await apiFetch<{ items: { member_id: number; name: string; status: string; stage: number }[] }>(`/api/v1/crm/outreach/companies/${id}/followups`);
-        setFollowups(payload.items);
-      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load this outreach company");
     }
+  }, [id]);
+
+  const loadTab = useCallback(async () => {
+    if (tab === "messages") {
+      const payload = await apiFetch<{ items: Message[] }>(`/api/v1/crm/outreach/companies/${id}/messages`);
+      setMessages(payload.items);
+    }
+    if (tab === "followups") {
+      const payload = await apiFetch<{ items: { member_id: number; name: string; status: string; stage: number }[] }>(`/api/v1/crm/outreach/companies/${id}/followups`);
+      setFollowups(payload.items);
+    }
   }, [id, tab]);
 
-  useEffect(() => { void load(); }, [load]);
+  const refreshPeopleWorkspace = useCallback(async () => {
+    await loadMeta();
+    await loadPeople();
+  }, [loadMeta, loadPeople]);
+
+  useEffect(() => { void loadMeta(); }, [loadMeta]);
+  useEffect(() => { void loadTab(); }, [loadTab]);
   useEffect(() => { void loadPeople().catch((err) => setError(err instanceof Error ? err.message : "Could not load people")); }, [loadPeople]);
+
+  const jobBusy = job && ["pending", "queued", "running"].includes(job.status);
   useEffect(() => {
-    if (!job || !["pending", "queued", "running"].includes(job.status)) return;
-    const timer = window.setInterval(() => { void load(); }, 3000);
+    if (!jobBusy) return;
+    const timer = window.setInterval(() => { void refreshPeopleWorkspace(); }, 3000);
     return () => window.clearInterval(timer);
-  }, [job, load]);
+  }, [jobBusy, refreshPeopleWorkspace]);
+
+  const prevJobStatus = useRef<string | null>(null);
+  useEffect(() => {
+    const status = job?.status ?? null;
+    if (prevJobStatus.current && status && prevJobStatus.current !== status && ["completed", "failed"].includes(status)) {
+      void refreshPeopleWorkspace();
+      if (status === "failed" && job && job.failed > 0) {
+        setError("Message generation finished with failures. Check the Message column for details.");
+      } else if (status === "completed") {
+        setSuccess("Message generation finished.");
+      }
+    }
+    prevJobStatus.current = status;
+  }, [job, refreshPeopleWorkspace]);
   useEffect(() => { void apiFetch<Tag[]>("/api/v1/crm/tags").then(setTags).catch(() => undefined); }, []);
 
   function changeFilters(next: Filters) {
@@ -148,16 +273,105 @@ export default function OutreachCompanyPage() {
     setNotice("Selection cleared because the filters changed.");
   }
 
-  async function choose(nextMode: "page" | "matching" | "ids", ids: number[] = picked, nextExcluded: number[] = []) {
+  function selectionBody(
+    nextMode: "page" | "matching" | "ids",
+    ids: number[],
+    nextExcluded: number[]
+  ) {
+    return {
+      mode: nextMode,
+      person_ids: nextMode === "matching" ? [] : ids,
+      excluded_ids: nextExcluded,
+      page,
+      page_size: currentPageSize,
+      linkedin: filters.linkedin,
+      q: filters.q || null,
+      job_title: filters.job_title || null,
+      country: filters.country || null,
+      company: filters.company || null,
+      industry_id: filters.industry_id ? Number(filters.industry_id) : null,
+      tag_ids: filters.tag_id ? [Number(filters.tag_id)] : [],
+      status: filters.status || null,
+      contacted: filters.contacted || null,
+      generated: filters.generated || null,
+      include_unverified: filters.linkedin !== "verified",
+      regenerate,
+      kind: "outreach",
+    };
+  }
+
+  async function choose(nextMode: "" | "page" | "matching" | "ids", ids: number[] = picked, nextExcluded: number[] = excluded) {
+    if (!nextMode) {
+      setMode("");
+      setPicked([]);
+      setExcluded([]);
+      setSelected(0);
+      setNotice(null);
+      return;
+    }
     setMode(nextMode);
     setPicked(ids);
     setExcluded(nextExcluded);
-    const summary = await apiFetch<{ selected: number }>(`/api/v1/crm/outreach/companies/${id}/selection`, {
-      method: "POST",
-      body: JSON.stringify({ ...selection(), mode: nextMode, person_ids: nextMode === "matching" ? [] : ids, excluded_ids: nextExcluded }),
-    });
-    setSelected(summary.selected);
-    setNotice(null);
+    try {
+      const summary = await apiFetch<{ selected: number }>(`/api/v1/crm/outreach/companies/${id}/selection`, {
+        method: "POST",
+        body: JSON.stringify(selectionBody(nextMode, ids, nextExcluded)),
+      });
+      setSelected(summary.selected);
+      setNotice(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update selection");
+    }
+  }
+
+  function toggleSort(field: SortField) {
+    setDirection(sort === field && direction === "asc" ? "desc" : "asc");
+    setSort(field);
+    setPage(1);
+    setMode("");
+    setPicked([]);
+    setExcluded([]);
+    setSelected(0);
+    setNotice("Selection cleared because sorting changed.");
+  }
+
+  function deselectAll() {
+    void choose("", [], []);
+  }
+
+  function selectAllMatching() {
+    void choose("matching", [], []);
+  }
+
+  function selectCurrentPage() {
+    if (mode === "matching") {
+      const nextExcluded = excluded.filter((personId) => !pagePersonIds.includes(personId));
+      void choose("matching", [], nextExcluded);
+      return;
+    }
+    const merged = [...new Set([...picked, ...pagePersonIds])];
+    void choose("ids", merged, []);
+  }
+
+  function toggleHeaderSelection() {
+    if (!pagePersonIds.length) return;
+    if (mode === "matching") {
+      if (allPageChecked) {
+        const nextExcluded = [...new Set([...excluded, ...pagePersonIds])];
+        void choose("matching", [], nextExcluded);
+      } else {
+        const nextExcluded = excluded.filter((personId) => !pagePersonIds.includes(personId));
+        void choose("matching", [], nextExcluded);
+      }
+      return;
+    }
+    if (allPageChecked) {
+      const next = picked.filter((personId) => !pagePersonIds.includes(personId));
+      void choose(next.length ? "ids" : "", next, []);
+      return;
+    }
+    const merged = [...new Set([...picked, ...pagePersonIds])];
+    void choose("ids", merged, []);
   }
 
   function toggle(personId: number) {
@@ -177,10 +391,47 @@ export default function OutreachCompanyPage() {
         body: JSON.stringify({ ...selection(), kind }),
       });
       setJob(created);
-      setSuccess(`${created.total} messages queued. ${created.skipped} skipped.`);
-      setTab(kind === "followup" ? "followups" : "messages");
+      if (created.total === 0) {
+        setSuccess(`${created.skipped} skipped. No new messages were queued.`);
+      } else {
+        setSuccess(`${created.total} messages queued. ${created.skipped} skipped.`);
+      }
+      await refreshPeopleWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start generation");
+    }
+  }
+
+  async function regeneratePerson(personId: number) {
+    try {
+      const created = await apiFetch<Job>(`/api/v1/crm/outreach/companies/${id}/generate`, {
+        method: "POST",
+        body: JSON.stringify({
+          mode: "ids",
+          person_ids: [personId],
+          regenerate: true,
+          linkedin: "any",
+          include_unverified: true,
+          kind: "outreach",
+        }),
+      });
+      setJob(created);
+      setSuccess("Retry queued for this person.");
+      await refreshPeopleWorkspace();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not retry generation");
+    }
+  }
+
+  async function retryFailedJob() {
+    if (!job) return;
+    try {
+      const retried = await apiFetch<Job>(`/api/v1/crm/outreach/jobs/${job.id}/retry`, { method: "POST" });
+      setJob(retried);
+      setSuccess("Retrying failed messages.");
+      await refreshPeopleWorkspace();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not retry failed messages");
     }
   }
 
@@ -189,8 +440,7 @@ export default function OutreachCompanyPage() {
     await apiFetch(`/api/v1/crm/outreach/companies/${id}/people`, { method: "POST", body: JSON.stringify({ q: addQuery, linkedin: "verified" }) });
     setAddQuery("");
     setSuccess("Matching verified people were added.");
-    await load();
-    await loadPeople();
+    await refreshPeopleWorkspace();
   }
 
   async function saveSettings(event: FormEvent) {
@@ -206,16 +456,27 @@ export default function OutreachCompanyPage() {
   }
 
   async function openProfile(memberId: number, url: string | null) {
-    const result = await apiFetch<{ linkedin_url: string | null; status: string }>(`/api/v1/crm/outreach/members/${memberId}/open-linkedin`, { method: "POST" });
-    if (result.linkedin_url || url) window.open(result.linkedin_url || url || "", "_blank", "noopener,noreferrer");
-    await load();
-    await loadPeople();
+    let openUrl = url;
+    try {
+      const result = await apiFetch<{ linkedin_url: string | null; status: string }>(
+        `/api/v1/crm/outreach/members/${memberId}/open-linkedin`,
+        { method: "POST" }
+      );
+      openUrl = result.linkedin_url || url;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record LinkedIn visit");
+    }
+    if (openUrl) window.open(openUrl, "_blank", "noopener,noreferrer");
+    void refreshPeopleWorkspace();
   }
 
-  const checked = (personId: number) => mode === "matching" ? !excluded.includes(personId) : picked.includes(personId);
+  function changePageSize(size: number) {
+    setCurrentPageSize(size);
+    setPage(1);
+  }
 
   return (
-    <div className="page">
+    <div className="page page-wide">
       <header className="page-head">
         <h1>{company?.name || "Outreach company"}</h1>
         <p>{company?.description}</p>
@@ -233,7 +494,11 @@ export default function OutreachCompanyPage() {
       {job && (
         <div className="card">
           Job {job.status}: {job.generated} generated, {job.failed} failed, {job.pending} pending, {job.skipped} skipped.
-          {job.failed > 0 && <button className="btn secondary btn-sm" onClick={() => void apiFetch(`/api/v1/crm/outreach/jobs/${job.id}/retry`, { method: "POST" }).then(load)}>Retry failed</button>}
+          {job.failed > 0 && (
+            <button type="button" className="btn secondary btn-sm" onClick={() => void retryFailedJob()}>
+              Retry failed
+            </button>
+          )}
         </div>
       )}
       <div className="toolbar">
@@ -282,10 +547,13 @@ export default function OutreachCompanyPage() {
             </select>
           </div>
           <div className="toolbar">
-            <button className="btn secondary btn-sm" onClick={() => void choose("page", people.map((person) => person.person_id))}>Select page</button>
-            <button className="btn secondary btn-sm" onClick={() => void choose("matching", [])}>Select all matching</button>
-            <button className="btn secondary btn-sm" onClick={() => { setMode(""); setPicked([]); setExcluded([]); setSelected(0); }}>Deselect all</button>
-            <strong>Selected: {selected} people</strong>
+            <button type="button" className="btn secondary btn-sm" onClick={() => selectCurrentPage()}>Select page</button>
+            <button type="button" className="btn secondary btn-sm" onClick={() => selectAllMatching()}>Select all matching</button>
+            <button type="button" className="btn secondary btn-sm" onClick={() => deselectAll()} disabled={!selected}>Deselect all</button>
+            <strong>Selected: {selected}</strong>
+            {mode === "matching" && excluded.length > 0 ? (
+              <span className="cell-sub">{excluded.length} excluded from matching</span>
+            ) : null}
             <button className="btn" disabled={!selected} onClick={() => void generate("outreach")}>{outreachGenerateLabel(selected)}</button>
             <label className="cell-sub"><input type="checkbox" checked={regenerate} onChange={(event) => setRegenerate(event.target.checked)} /> Regenerate existing messages</label>
             <select value={statusValue} onChange={(event) => setStatusValue(event.target.value)}>
@@ -299,11 +567,31 @@ export default function OutreachCompanyPage() {
             <button className="btn secondary btn-sm" disabled={!selected || !tagId} onClick={() => void apiFetch(`/api/v1/crm/outreach/companies/${id}/tags?tag_id=${tagId}`, { method: "POST", body: JSON.stringify(selection()) })}>Add tags</button>
             <button className="btn secondary btn-sm" disabled={!selected} onClick={() => void apiFetch(`/api/v1/crm/outreach/companies/${id}/remove`, { method: "POST", body: JSON.stringify(selection()) }).then(loadPeople)}>Remove</button>
           </div>
-          <p className="cell-sub">{total} {total === 1 ? "person matches" : "people match"} the current filters. The table shows page {page}.</p>
-          <div className="table-wrap">
+          <p className="cell-sub">
+            {total} {total === 1 ? "person matches" : "people match"} the current filters · page {page} of {Math.max(1, Math.ceil(total / currentPageSize))}
+          </p>
+          <div className="table-wrap panel">
             <table className="data-table">
               <thead>
-                <tr><th /><th>Name</th><th>Position</th><th>Employer</th><th>Country</th><th>LinkedIn</th><th>Verified</th><th>Status</th><th>Message</th></tr>
+                <tr>
+                  <th>
+                    <input
+                      ref={headerCheckboxRef}
+                      type="checkbox"
+                      aria-label="Select all on this page"
+                      checked={allPageChecked}
+                      onChange={() => toggleHeaderSelection()}
+                    />
+                  </th>
+                  <th><SortLabel field="name" label="Name" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                  <th><SortLabel field="position" label="Position" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                  <th><SortLabel field="employer" label="Employer" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                  <th><SortLabel field="country" label="Country" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                  <th><SortLabel field="linkedin" label="LinkedIn" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                  <th><SortLabel field="verified" label="Verified" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                  <th><SortLabel field="status" label="Status" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                  <th><SortLabel field="message" label="Message" sort={sort} direction={direction} onSort={toggleSort} /></th>
+                </tr>
               </thead>
               <tbody>
                 {people.map((person) => (
@@ -313,24 +601,38 @@ export default function OutreachCompanyPage() {
                     <td>{person.job_title}</td>
                     <td>{person.employer}</td>
                     <td>{person.country}</td>
-                    <td>{person.linkedin_url ? <a href={person.linkedin_url} target="_blank" rel="noreferrer">Profile</a> : "Not found"}</td>
+                    <td>
+                      {person.linkedin_url ? (
+                        <button type="button" className="btn secondary btn-sm" onClick={() => void openProfile(person.id, person.linkedin_url)}>
+                          Open profile
+                        </button>
+                      ) : (
+                        "Not found"
+                      )}
+                    </td>
                     <td>{person.linkedin_verified ? "Verified" : "Unverified"}</td>
                     <td>
                       <select value={person.status} onChange={(event) => void apiFetch(`/api/v1/crm/outreach/members/${person.id}/status`, { method: "POST", body: JSON.stringify({ status: event.target.value }) }).then(loadPeople)}>
                         {OUTREACH_STATUSES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                       </select>
                     </td>
-                    <td>{person.message_generated ? "Generated" : "Not generated"}</td>
+                    <td>
+                      <MessageCell person={person} onRetry={regeneratePerson} />
+                    </td>
                   </tr>
                 ))}
                 {!people.length && <tr><td colSpan={9} className="empty">No people match these filters. Verified LinkedIn profiles are shown by default.</td></tr>}
               </tbody>
             </table>
           </div>
-          <div className="toolbar">
-            <button className="btn secondary btn-sm" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
-            <button className="btn secondary btn-sm" disabled={page * 50 >= total} onClick={() => setPage(page + 1)}>Next</button>
-          </div>
+          <Pager
+            page={page}
+            pageSize={currentPageSize}
+            total={total}
+            onPage={setPage}
+            pageSizes={[...PAGE_SIZE_OPTIONS]}
+            onPageSize={changePageSize}
+          />
         </section>
       )}
       {tab === "messages" && (
@@ -348,7 +650,7 @@ export default function OutreachCompanyPage() {
                       <textarea rows={4} value={drafts[message.id] ?? message.body} onChange={(event) => setDrafts({ ...drafts, [message.id]: event.target.value })} />
                     </td>
                     <td>
-                      <select value={message.status} onChange={(event) => void apiFetch(`/api/v1/crm/outreach/members/${message.member_id}/status`, { method: "POST", body: JSON.stringify({ status: event.target.value }) }).then(load)}>
+                      <select value={message.status} onChange={(event) => void apiFetch(`/api/v1/crm/outreach/members/${message.member_id}/status`, { method: "POST", body: JSON.stringify({ status: event.target.value }) }).then(loadTab)}>
                         {OUTREACH_STATUSES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                       </select>
                     </td>
@@ -356,8 +658,8 @@ export default function OutreachCompanyPage() {
                     <td className="stack">
                       <button className="btn btn-sm" onClick={() => void copyMessage(drafts[message.id] ?? message.body)}>Copy Message</button>
                       <button className="btn secondary btn-sm" onClick={() => void openProfile(message.member_id, message.linkedin_url)}>Open LinkedIn</button>
-                      <button className="btn secondary btn-sm" onClick={() => void apiFetch(`/api/v1/crm/outreach/messages/${message.id}`, { method: "PATCH", body: JSON.stringify({ body: drafts[message.id] ?? message.body }) }).then(load)}>Edit Message</button>
-                      <button className="btn secondary btn-sm" onClick={() => void apiFetch(`/api/v1/crm/outreach/companies/${id}/generate`, { method: "POST", body: JSON.stringify({ mode: "ids", person_ids: [message.person_id], regenerate: true, linkedin: "any", include_unverified: true, kind: "outreach" }) }).then(load)}>Regenerate</button>
+                      <button className="btn secondary btn-sm" onClick={() => void apiFetch(`/api/v1/crm/outreach/messages/${message.id}`, { method: "PATCH", body: JSON.stringify({ body: drafts[message.id] ?? message.body }) }).then(loadTab)}>Edit Message</button>
+                      <button className="btn secondary btn-sm" onClick={() => void regeneratePerson(message.person_id)}>Regenerate</button>
                     </td>
                   </tr>
                 ))}

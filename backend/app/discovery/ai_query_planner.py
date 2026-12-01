@@ -14,13 +14,25 @@ from app.discovery.query_planner import PlannedQuery, QueryPlanResult, _dedupe_q
 from app.models.ai import AIProviderConfiguration, AIProviderSetting
 
 
-def _active_chat_config(session: Session) -> tuple[AIProviderKind, str, str] | None:
+def _resolve_active_configuration(session: Session) -> AIProviderConfiguration | None:
     singleton = session.execute(select(AIProviderSetting).limit(1)).scalar_one_or_none()
-    if not singleton or not singleton.active_configuration_id:
+    config_id = singleton.active_configuration_id if singleton else None
+    if not config_id:
+        config_id = session.scalar(
+            select(AIProviderConfiguration.id)
+            .where(AIProviderConfiguration.enabled.is_(True))
+            .order_by(AIProviderConfiguration.id)
+            .limit(1)
+        )
+    if not config_id:
         return None
-    row = session.get(AIProviderConfiguration, singleton.active_configuration_id)
+    row = session.get(AIProviderConfiguration, config_id)
     if not row or not row.enabled:
         return None
+    return row
+
+
+def _config_chat_tuple(row: AIProviderConfiguration) -> tuple[AIProviderKind, str, str] | None:
     kind = AIProviderKind(row.provider_type)
     from app.core.ai_enums import AI_PROVIDER_RUNTIME
 
@@ -34,6 +46,36 @@ def _active_chat_config(session: Session) -> tuple[AIProviderKind, str, str] | N
     model = config.get("custom_model_id") if config.get("use_custom_model") else config.get("model_id")
     model = model or "gpt-4o-mini"
     return kind, api_key, model
+
+
+def _active_chat_config(session: Session) -> tuple[AIProviderKind, str, str] | None:
+    row = _resolve_active_configuration(session)
+    if row is None:
+        return None
+    return _config_chat_tuple(row)
+
+
+def complete_with_active_provider(session: Session, system: str, user: str) -> str:
+    row = _resolve_active_configuration(session)
+    if row is None:
+        raise RuntimeError("No active AI provider is configured")
+    chat = _config_chat_tuple(row)
+    if chat is not None:
+        kind, api_key, model = chat
+        return _chat_complete(kind, api_key, model, system, user)
+    kind = AIProviderKind(row.provider_type)
+    if kind == AIProviderKind.CURSOR:
+        from app.ai.providers.cursor_provider import build_cursor_provider
+
+        secrets = decrypt_secrets(row.encrypted_secrets)
+        api_key = secrets.get("api_key")
+        if not api_key:
+            raise RuntimeError("Cursor provider is missing an API key")
+        config = json.loads(row.config_json) if row.config_json else {}
+        model = config.get("custom_model_id") if config.get("use_custom_model") else config.get("model_id")
+        provider = build_cursor_provider(api_key)
+        return provider.complete(system, user, model)
+    raise RuntimeError(f"Provider {kind.value} cannot generate outreach messages")
 
 
 def _chat_complete(kind: AIProviderKind, api_key: str, model: str, system: str, user: str) -> str:

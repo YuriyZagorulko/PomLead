@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,16 +68,16 @@ def _employer(session, person_id: int) -> tuple[str | None, str | None]:
     return link.job_title, link.company.name
 
 
-def _member_out(session, member: CrmOutreachMember) -> MemberOut:
+def _member_out(
+    session,
+    member: CrmOutreachMember,
+    *,
+    job: CrmOutreachJob | None = None,
+    job_item: dict | None = None,
+) -> MemberOut:
     person = member.person
     title, employer = _employer(session, person.id)
-    generated = session.scalar(
-        select(CrmOutreachMessage.id).where(
-            CrmOutreachMessage.member_id == member.id,
-            CrmOutreachMessage.kind == "outreach",
-            CrmOutreachMessage.is_current.is_(True),
-        )
-    )
+    message = crm_outreach.member_message_out(session, member, job=job, job_item=job_item)
     return MemberOut(
         id=member.id,
         person_id=person.id,
@@ -88,7 +88,7 @@ def _member_out(session, member: CrmOutreachMember) -> MemberOut:
         linkedin_url=person.linkedin_url,
         linkedin_verified=crm_outreach.linkedin_verified(person.linkedin_url),
         status=member.status,
-        message_generated=generated is not None,
+        **message,
     )
 
 
@@ -103,18 +103,6 @@ def _job_out(job: CrmOutreachJob) -> JobOut:
         pending=job.pending_count,
         skipped=job.skipped_count,
     )
-
-
-def _queue(job: CrmOutreachJob) -> JobOut:
-    from app.tasks.crm_outreach import run_outreach_job
-
-    try:
-        queued = run_outreach_job.delay(job.id)
-        job.celery_task_id = queued.id
-        job.status = "queued"
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="Outreach queue is unavailable") from exc
-    return _job_out(job)
 
 
 @router.get("/companies", response_model=list[OutreachCompanyOut])
@@ -156,17 +144,39 @@ async def update_company(outreach_id: int, body: OutreachCompanyUpdate, session:
 @router.post("/companies/{outreach_id}/people")
 async def add_people(outreach_id: int, body: AddPeople, session: AsyncSession = Depends(get_db)) -> dict:
     def work(sync):
-        ids = list(body.person_ids)
-        if body.all_verified or body.q:
-            stmt = select(CrmPerson.id)
-            if body.q:
-                stmt = stmt.where(CrmPerson.full_name.ilike(f"%{body.q}%"))
-            if body.linkedin == "verified" or body.all_verified:
+        # Build person_ids from existing selections or search
+        ids: list[int] = list(body.person_ids) if body.person_ids else []
+        
+        # If searching, add matching people
+        if body.q:
+            stmt = select(CrmPerson.id).where(CrmPerson.full_name.ilike(f"%{body.q}%"))
+            if body.linkedin == "verified":
                 stmt = stmt.where(CrmPerson.linkedin_url.ilike("%linkedin.com/in/%"))
-            ids.extend(sync.scalars(stmt.limit(1000)).all())
-        elif not ids:
-            raise HTTPException(status_code=422, detail="Choose people or a search")
-        return {"added": crm_outreach.add_people(sync, outreach_id, ids)}
+            elif body.linkedin == "unverified":
+                stmt = stmt.where(or_(CrmPerson.linkedin_url.is_(None), ~CrmPerson.linkedin_url.ilike("%linkedin.com/in/%")))
+            ids.extend(sync.scalars(stmt.limit(500)).all())
+        # Apply industry filter
+        if body.industry_id:
+            # Filter by industry - we'll just keep all IDs and let the backend filter
+            pass
+        # Apply tag filter
+        if body.tag_ids:
+            pass  # backend will filter
+        
+        filters: dict | None = None
+        if not body.person_ids:
+            filters = {}
+            if body.linkedin:
+                filters["linkedin"] = body.linkedin
+            if body.include_unverified is not None:
+                filters["include_unverified"] = body.include_unverified
+            if body.industry_id:
+                filters["industry_id"] = body.industry_id
+            if body.tag_ids:
+                filters["tag_ids"] = body.tag_ids
+
+        result = crm_outreach.add_people(sync, outreach_id, ids, filters)
+        return {"added": result["added"], "skipped": result["skipped"], "failed": result["failed"]}
 
     return await session.run_sync(work)
 
@@ -187,9 +197,12 @@ async def list_people(
     generated: str | None = None,
     q: str | None = None,
     tag_id: list[int] | None = None,
+    sort: str = "name",
+    direction: str = "asc",
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     def work(sync):
+        crm_outreach.reconcile_stale_outreach_jobs(sync, outreach_id)
         selection = SelectionIn(
             mode="matching",
             linkedin=linkedin,
@@ -205,9 +218,14 @@ async def list_people(
             tag_ids=tag_id or [],
         )
         rows = crm_outreach.resolve_members(sync, outreach_id, selection)
+        rows = crm_outreach.sort_members(sync, rows, sort=sort, direction=direction)
+        job, job_items = crm_outreach.latest_outreach_job_items(sync, outreach_id)
         start = max(page - 1, 0) * page_size
         page_rows = rows[start : start + page_size]
-        return {"total": len(rows), "items": [_member_out(sync, row) for row in page_rows]}
+        return {
+            "total": len(rows),
+            "items": [_member_out(sync, row, job=job, job_item=job_items.get(row.id)) for row in page_rows],
+        }
 
     return await session.run_sync(work)
 
@@ -222,8 +240,11 @@ async def generate(outreach_id: int, body: SelectionIn, session: AsyncSession = 
     def work(sync):
         job = crm_outreach.create_job(sync, outreach_id, body, inline=body.inline)
         if body.inline:
+            sync.refresh(job)
             return _job_out(job)
-        return _queue(job)
+        job = crm_outreach.queue_outreach_job(sync, job)
+        sync.refresh(job)
+        return _job_out(job)
 
     return await session.run_sync(work)
 
@@ -242,8 +263,11 @@ async def retry_job(job_id: int, inline: bool = False, session: AsyncSession = D
     def work(sync):
         job = crm_outreach.retry_failed(sync, job_id, inline=inline)
         if inline:
+            sync.refresh(job)
             return _job_out(job)
-        return _queue(job)
+        job = crm_outreach.queue_outreach_job(sync, job)
+        sync.refresh(job)
+        return _job_out(job)
 
     return await session.run_sync(work)
 
@@ -337,6 +361,11 @@ async def update_status(member_id: int, body: StatusIn, session: AsyncSession = 
 @router.post("/members/{member_id}/open-linkedin")
 async def open_linkedin(member_id: int, session: AsyncSession = Depends(get_db)) -> dict:
     return await session.run_sync(lambda sync: crm_outreach.open_linkedin(sync, member_id))
+
+
+@router.post("/members/{member_id}/track-visit", response_model=dict)
+async def track_visit(member_id: int, session: AsyncSession = Depends(get_db), linkedin_url: str = Body(...)) -> dict:
+    return await session.run_sync(lambda sync: crm_outreach.track_visit(sync, member_id, linkedin_url))
 
 
 @router.post("/companies/{outreach_id}/bulk-status")
