@@ -23,6 +23,9 @@ export type AIConfiguration = {
   last_test_message: string | null;
   last_tested_at: string | null;
   mock_mode: boolean;
+  claude_auth_mode?: "oauth_token" | "api_key" | null;
+  timeout_sec?: number | null;
+  max_budget_usd?: number | null;
 };
 
 type CatalogItem = {
@@ -80,6 +83,9 @@ export function AIProviderManager({ onMessage, onError }: Props) {
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsNotice, setModelsNotice] = useState<string | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
+  const [claudeMode, setClaudeMode] = useState<"oauth_token" | "api_key">("oauth_token");
+  const [timeoutSec, setTimeoutSec] = useState("120");
+  const [maxBudget, setMaxBudget] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -101,10 +107,13 @@ export function AIProviderManager({ onMessage, onError }: Props) {
     load();
   }, [load]);
 
-  const credentialsAvailable =
-    Boolean(editing?.has_api_key || apiKey.trim()) || Boolean(editing?.mock_mode || configs[0]?.mock_mode);
-
   const isCursor = pickedType?.provider_type === "cursor";
+  const isClaude = pickedType?.provider_type === "claude_code";
+
+  const credentialsAvailable =
+    (isClaude && claudeMode === "oauth_token") ||
+    Boolean(editing?.has_api_key || apiKey.trim()) ||
+    Boolean(editing?.mock_mode || configs[0]?.mock_mode);
 
   function resetModelListState() {
     setModels([]);
@@ -120,6 +129,9 @@ export function AIProviderManager({ onMessage, onError }: Props) {
     setCustomModelId(row.custom_model_id || "");
     const savedModel = row.use_custom_model ? null : row.model_id || "";
     setModelId(savedModel || "");
+    setClaudeMode(row.claude_auth_mode === "api_key" ? "api_key" : "oauth_token");
+    setTimeoutSec(String(row.timeout_sec || 120));
+    setMaxBudget(row.max_budget_usd ? String(row.max_budget_usd) : "");
     resetModelListState();
     if (savedModel) {
       setModels(mergeModelOptions([], savedModel));
@@ -134,6 +146,9 @@ export function AIProviderManager({ onMessage, onError }: Props) {
     setModelId("");
     setCustomModelId("");
     setUseCustom(false);
+    setClaudeMode("oauth_token");
+    setTimeoutSec("120");
+    setMaxBudget("");
     resetModelListState();
     setPickerOpen(false);
     setFormOpen(true);
@@ -189,13 +204,34 @@ export function AIProviderManager({ onMessage, onError }: Props) {
     if (!pickedType) return;
     setBusyId(-1);
     try {
-      const payload = {
+      const payload: Record<string, unknown> = {
         name,
         model_id: useCustom ? null : modelId || null,
         custom_model_id: useCustom ? customModelId || null : null,
         use_custom_model: useCustom,
         api_key: apiKey.trim() || undefined,
       };
+      if (isClaude) {
+        // Claude Code takes only the haiku/sonnet/opus aliases from the list, never a custom ID.
+        payload.model_id = modelId || null;
+        payload.custom_model_id = null;
+        payload.use_custom_model = false;
+        const timeout = Number(timeoutSec);
+        if (!Number.isFinite(timeout) || timeout < 10 || timeout > 900) {
+          onError("Timeout must be between 10 and 900 seconds.");
+          return;
+        }
+        const budget = maxBudget.trim() ? Number(maxBudget) : 0;
+        if (!Number.isFinite(budget) || budget < 0 || budget > 100) {
+          onError("Max budget must be a number between 0 and 100.");
+          return;
+        }
+        payload.claude_auth_mode = claudeMode;
+        payload.timeout_sec = timeout;
+        // 0 clears the limit on update; omit it when creating without a limit.
+        if (budget > 0 || editing) payload.max_budget_usd = claudeMode === "api_key" ? budget : 0;
+        if (claudeMode === "oauth_token") payload.api_key = undefined;
+      }
 
       if (editing) {
         await apiFetch<AIConfiguration>(`/api/v1/ai/configurations/${editing.id}`, {
@@ -375,6 +411,26 @@ export function AIProviderManager({ onMessage, onError }: Props) {
             <FormField label="Configuration name" required>
               <input className="input-control" value={name} onChange={(e) => setName(e.target.value)} />
             </FormField>
+            {isClaude ? (
+              <FormField label="Authentication">
+                <label className="checkbox-row">
+                  <input type="radio" name="claude-auth" checked={claudeMode === "oauth_token"} onChange={() => setClaudeMode("oauth_token")} />
+                  Claude login token (default)
+                </label>
+                <p className="field-hint">
+                  Uses CLAUDE_CODE_OAUTH_TOKEN from .env. Create it with <code>claude setup-token</code>, add it to .env, then recreate
+                  pomlead-claude-worker. Usage counts against your Claude plan.
+                </p>
+                <label className="checkbox-row">
+                  <input type="radio" name="claude-auth" checked={claudeMode === "api_key"} onChange={() => setClaudeMode("api_key")} />
+                  Anthropic API key (bare mode)
+                </label>
+                <p className="field-hint">
+                  Runs with --bare and this API key. In bare mode the CLAUDE_CODE_OAUTH_TOKEN token is not used.
+                </p>
+              </FormField>
+            ) : null}
+            {isClaude && claudeMode === "oauth_token" ? null : (
             <FormField
               label="API key"
               hint={
@@ -393,6 +449,19 @@ export function AIProviderManager({ onMessage, onError }: Props) {
                 autoComplete="off"
               />
             </FormField>
+            )}
+            {isClaude ? (
+              <div className="form-grid">
+                <FormField label="Timeout per run (seconds)" hint="10–900. Default 120.">
+                  <input className="input-control" type="number" min={10} max={900} value={timeoutSec} onChange={(e) => setTimeoutSec(e.target.value)} />
+                </FormField>
+                {claudeMode === "api_key" ? (
+                  <FormField label="Max budget per run (USD)" hint="Optional. Passed as --max-budget-usd. Leave empty for no limit.">
+                    <input className="input-control" type="number" min={0} step="0.01" value={maxBudget} onChange={(e) => setMaxBudget(e.target.value)} />
+                  </FormField>
+                ) : null}
+              </div>
+            ) : null}
             <FormField label="Model">
               <div className="input-row">
                 <select
@@ -428,6 +497,11 @@ export function AIProviderManager({ onMessage, onError }: Props) {
               {modelsNotice ? <p className="field-hint">{modelsNotice}</p> : null}
               {modelsError ? <p className="field-hint danger-text">{modelsError}</p> : null}
             </FormField>
+            {isClaude ? (
+              <p className="field-hint">
+                Claude Code runs only with haiku, sonnet or opus. This model is the fallback; Partner Outreach can set a model per message type.
+              </p>
+            ) : (
             <FormField label="Custom model ID">
               <label className="checkbox-row">
                 <input type="checkbox" checked={useCustom} onChange={(e) => setUseCustom(e.target.checked)} />
@@ -441,6 +515,7 @@ export function AIProviderManager({ onMessage, onError }: Props) {
                 placeholder={pickedType.provider_type === "openrouter" ? "vendor/model" : "model-id"}
               />
             </FormField>
+            )}
             <FormActions>
               <button type="button" className="btn secondary" onClick={() => setFormOpen(false)}>
                 Cancel

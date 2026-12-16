@@ -8,6 +8,7 @@ class AIProviderKind(StrEnum):
     OPENROUTER = "openrouter"
     ANTHROPIC = "anthropic"
     CURSOR = "cursor"
+    CLAUDE_CODE = "claude_code"
 
 
 class AIProviderRuntime(StrEnum):
@@ -22,6 +23,7 @@ AI_PROVIDER_LABELS: dict[AIProviderKind, str] = {
     AIProviderKind.OPENROUTER: "OpenRouter",
     AIProviderKind.ANTHROPIC: "Anthropic (Claude)",
     AIProviderKind.CURSOR: "Cursor",
+    AIProviderKind.CLAUDE_CODE: "Claude Code",
 }
 
 AI_PROVIDER_DESCRIPTIONS: dict[AIProviderKind, str] = {
@@ -29,6 +31,7 @@ AI_PROVIDER_DESCRIPTIONS: dict[AIProviderKind, str] = {
     AIProviderKind.OPENROUTER: "OpenRouter unified model gateway (vendor/model IDs).",
     AIProviderKind.ANTHROPIC: "Anthropic Messages API for Claude models.",
     AIProviderKind.CURSOR: "Cursor Agent runtime via official Cursor SDK (not OpenAI-compatible chat).",
+    AIProviderKind.CLAUDE_CODE: "Claude Code CLI in headless mode (claude -p), run by the internal claude worker. Uses your Claude login token or an API key.",
 }
 
 AI_PROVIDER_RUNTIME: dict[AIProviderKind, AIProviderRuntime] = {
@@ -36,6 +39,7 @@ AI_PROVIDER_RUNTIME: dict[AIProviderKind, AIProviderRuntime] = {
     AIProviderKind.OPENROUTER: AIProviderRuntime.CHAT_COMPLETION,
     AIProviderKind.ANTHROPIC: AIProviderRuntime.CHAT_COMPLETION,
     AIProviderKind.CURSOR: AIProviderRuntime.AGENT_RUNTIME,
+    AIProviderKind.CLAUDE_CODE: AIProviderRuntime.AGENT_RUNTIME,
 }
 
 OPENAI_KNOWN_MODELS: list[dict[str, str]] = [

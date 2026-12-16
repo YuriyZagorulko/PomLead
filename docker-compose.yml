@@ -49,6 +49,7 @@ services:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://pomlead-redis:6379/0}
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://pomlead-redis:6379/1}
       CURSOR_WORKER_URL: ${CURSOR_WORKER_URL:-http://pomlead-cursor-worker:8099}
+      CLAUDE_WORKER_URL: ${CLAUDE_WORKER_URL:-http://pomlead-claude-worker:8098}
     ports:
       - "${POMLEAD_BACKEND_PORT:-4318}:8000"
     volumes:
@@ -59,6 +60,8 @@ services:
       pomlead-redis:
         condition: service_healthy
       pomlead-cursor-worker:
+        condition: service_started
+      pomlead-claude-worker:
         condition: service_started
     networks:
       - pomlead_network
@@ -83,6 +86,8 @@ services:
       DATABASE_URL_SYNC: ${DATABASE_URL_SYNC:-postgresql+psycopg://pomlead:pomlead_dev_password_change_me@pomlead-postgres:5432/pomlead}
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://pomlead-redis:6379/0}
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://pomlead-redis:6379/1}
+      CURSOR_WORKER_URL: ${CURSOR_WORKER_URL:-http://pomlead-cursor-worker:8099}
+      CLAUDE_WORKER_URL: ${CLAUDE_WORKER_URL:-http://pomlead-claude-worker:8098}
     volumes:
       - ./backend:/app
     depends_on:
@@ -104,6 +109,20 @@ services:
     environment:
       POMLEAD_MOCK_PROVIDERS: ${POMLEAD_MOCK_PROVIDERS:-0}
       PORT: "8099"
+    networks:
+      - pomlead_network
+    # Internal only — not published to host
+
+  pomlead-claude-worker:
+    build:
+      context: ./claude-worker
+      dockerfile: Dockerfile
+    container_name: pomlead-claude-worker
+    # Only the variables the CLI needs; no env_file, so other secrets in .env stay out of this container.
+    environment:
+      PORT: "8098"
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      CLAUDE_MAX_CONCURRENT: ${CLAUDE_MAX_CONCURRENT:-4}
     networks:
       - pomlead_network
     # Internal only — not published to host

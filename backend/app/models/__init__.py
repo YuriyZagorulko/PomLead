@@ -233,3 +233,11 @@ from app.models.crm_enrichment import (  # noqa: E402, F401
     CrmEnrichmentTask,
     CrmProviderUsage,
 )
+from app.models.partner_agencies import (  # noqa: E402, F401
+    AgencyActivity,
+    AgencyContact,
+    OutreachMessage,
+    PartnerAgency,
+    PartnerGenerationJob,
+    PartnerSettings,
+)

@@ -1,0 +1,228 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import { PARTNER_API, PartnerSettings, ProviderModels } from "@/lib/partner";
+import { CLAUDE_MODELS, MODEL_SLOTS, MODEL_SLOT_LABELS, PROVIDER_LABELS } from "@/lib/partner-logic";
+
+const OFFER_FIELDS: [string, string, string][] = [
+  ["company_name", "Company name", "Pomvix"],
+  ["sender_name", "Sender name", "Who signs the messages"],
+  ["platforms_stack", "Platforms and stack", "WordPress, Webflow, Shopify, …"],
+  ["agencies_page_url", "“For agencies” page URL", "https://…"],
+  ["services_summary", "Short description of services", ""],
+  ["pricing", "Price packages (optional)", "Leave empty to keep prices out of messages"],
+];
+
+const RULE_LABELS: [string, string][] = [
+  ["email_initial", "Email · Initial"],
+  ["email_follow_up_1", "Email · Follow-up 1"],
+  ["email_follow_up_2", "Email · Follow-up 2"],
+  ["linkedin_note", "LinkedIn connection note"],
+  ["linkedin_dm", "LinkedIn DM"],
+];
+
+export default function PartnerOutreachSettingsPage() {
+  const [settings, setSettings] = useState<PartnerSettings | null>(null);
+  const [restricted, setRestricted] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [providerModels, setProviderModels] = useState<ProviderModels[] | null>(null);
+
+  function apply(data: PartnerSettings) {
+    setSettings(data);
+    setRestricted(data.restricted_email_countries.join(", "));
+  }
+
+  useEffect(() => {
+    apiFetch<PartnerSettings>(`${PARTNER_API}/settings`)
+      .then(apply)
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load settings"));
+    apiFetch<ProviderModels[]>(`${PARTNER_API}/models`)
+      .then(setProviderModels)
+      .catch(() => setProviderModels([]));
+  }, []);
+
+  if (!settings) {
+    return error ? <div className="error-banner">{error}</div> : <p className="empty">Loading…</p>;
+  }
+
+  const set = <K extends keyof PartnerSettings>(key: K, value: PartnerSettings[K]) => setSettings({ ...settings, [key]: value });
+
+  async function save() {
+    if (!settings) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const saved = await apiFetch<PartnerSettings>(`${PARTNER_API}/settings`, {
+        method: "PUT",
+        body: JSON.stringify({
+          restricted_email_countries: restricted.split(/[\s,;]+/).filter(Boolean),
+          default_provider: settings.default_provider,
+          generation_concurrency: settings.generation_concurrency,
+          offer: settings.offer,
+          prompt_template: settings.prompt_template,
+          general_rules: settings.general_rules,
+          channel_rules: settings.channel_rules,
+          opt_out_line: settings.opt_out_line,
+          default_models: settings.default_models,
+        }),
+      });
+      apply(saved);
+      setMessage("Settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save settings");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const defaults = settings.defaults;
+
+  function setSlotModel(provider: string, slot: string, model: string) {
+    if (!settings) return;
+    const current = settings.default_models?.[provider] ?? {};
+    set("default_models", { ...settings.default_models, [provider]: { ...current, [slot]: model } });
+  }
+
+  return (
+    <>
+      <header className="settings-section-header">
+        <h2>Partner outreach</h2>
+        <p>Offer, prompt and generation settings for the Partner Agencies section. Email sending settings come later.</p>
+      </header>
+      {error ? <div className="error-banner">{error}</div> : null}
+      {message ? <div className="notice-banner">{message}</div> : null}
+
+      <section className="panel agency-section">
+        <h2>Generation</h2>
+        <div className="form-grid">
+          <label className="form-field">
+            Default agent
+            <select className="input-control" value={settings.default_provider} onChange={(e) => set("default_provider", e.target.value)}>
+              {Object.entries(PROVIDER_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <span className="field-hint">Uses the enabled configuration of that type in Settings → AI Agents. Can be changed per batch.</span>
+          </label>
+          <label className="form-field">
+            Parallel agencies
+            <input className="input-control" type="number" min={1} max={8} value={settings.generation_concurrency}
+              onChange={(e) => set("generation_concurrency", Math.max(1, Math.min(8, Number(e.target.value) || 1)))} />
+            <span className="field-hint">How many agencies are generated at the same time (1–8). Default 2.</span>
+          </label>
+          <label className="form-field">
+            Restricted email countries
+            <input className="input-control" value={restricted} onChange={(e) => setRestricted(e.target.value.toUpperCase())} />
+            <span className="field-hint">ISO-2 codes. New agencies from these countries start with email outreach off.</span>
+          </label>
+        </div>
+      </section>
+
+      <section className="panel agency-section">
+        <h2>Default models</h2>
+        <p className="field-hint">
+          Model for each message type. The Generate dialog can override it for one batch. Empty uses the model of the agent
+          configuration in Settings → AI Agents; Claude Code never runs without a model.
+        </p>
+        <table className="model-table">
+          <thead>
+            <tr>
+              <th>Message</th>
+              {["claude_code", "cursor"].map((provider) => <th key={provider}>{PROVIDER_LABELS[provider]}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {MODEL_SLOTS.map((slot) => (
+              <tr key={slot}>
+                <td>{MODEL_SLOT_LABELS[slot]}</td>
+                {["claude_code", "cursor"].map((provider) => {
+                  const info = providerModels?.find((item) => item.provider === provider);
+                  const value = settings.default_models?.[provider]?.[slot] ?? "";
+                  const ids = provider === "claude_code" ? CLAUDE_MODELS : (info?.models ?? []).map((model) => model.id);
+                  // Keep a saved Cursor model visible even when the live list is unavailable.
+                  const options = value && !ids.includes(value) ? [value, ...ids] : ids;
+                  const fallback = info?.configuration_model;
+                  return (
+                    <td key={provider}>
+                      <select
+                        className="input-control"
+                        aria-label={`${PROVIDER_LABELS[provider]} model for ${MODEL_SLOT_LABELS[slot]}`}
+                        value={value}
+                        onChange={(e) => setSlotModel(provider, slot, e.target.value)}
+                      >
+                        <option value="">{fallback ? `Agent config (${fallback})` : provider === "claude_code" ? "Not set" : "Agent default"}</option>
+                        {options.map((id) => <option key={id} value={id}>{id}</option>)}
+                      </select>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {providerModels?.find((item) => item.provider === "cursor")?.error ? (
+          <p className="field-hint">Cursor model list unavailable: {providerModels.find((item) => item.provider === "cursor")?.error}</p>
+        ) : null}
+      </section>
+
+      <section className="panel agency-section">
+        <h2>Our offer</h2>
+        <div className="form-grid">
+          {OFFER_FIELDS.map(([key, label, placeholder]) => (
+            <label key={key} className="form-field">
+              {label}
+              {key === "services_summary" || key === "pricing" ? (
+                <textarea className="input-control" rows={3} placeholder={placeholder} value={settings.offer[key] || ""}
+                  onChange={(e) => set("offer", { ...settings.offer, [key]: e.target.value })} />
+              ) : (
+                <input className="input-control" placeholder={placeholder} value={settings.offer[key] || ""}
+                  onChange={(e) => set("offer", { ...settings.offer, [key]: e.target.value })} />
+              )}
+            </label>
+          ))}
+        </div>
+      </section>
+
+      <section className="panel agency-section">
+        <h2>Prompt</h2>
+        <p className="field-hint">
+          Placeholders: {"{{general_rules}} {{channel_rules}} {{offer}} {{offer_company}} {{agency}} {{contact}} {{channel}} {{step}} {{previous_messages}} {{variants}}"}.
+          The answer format (JSON with variants) is added automatically.
+        </p>
+        <PromptText label="Prompt template" value={settings.prompt_template} fallback={defaults.prompt_template} rows={18}
+          onChange={(value) => set("prompt_template", value)} />
+        <PromptText label="General rules" value={settings.general_rules} fallback={defaults.general_rules} rows={7}
+          onChange={(value) => set("general_rules", value)} />
+        <PromptText label="Opt-out line (added to initial emails when missing)" value={settings.opt_out_line} fallback={defaults.opt_out_line} rows={2}
+          onChange={(value) => set("opt_out_line", value)} />
+        {RULE_LABELS.map(([key, label]) => (
+          <PromptText key={key} label={`Rules · ${label}`} value={settings.channel_rules[key] || ""} fallback={defaults.channel_rules[key] || ""} rows={7}
+            onChange={(value) => set("channel_rules", { ...settings.channel_rules, [key]: value })} />
+        ))}
+      </section>
+
+      <div className="form-actions">
+        <button type="button" className="btn" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save settings"}</button>
+      </div>
+    </>
+  );
+}
+
+function PromptText({ label, value, fallback, rows, onChange }: { label: string; value: string; fallback: string; rows: number; onChange: (value: string) => void }) {
+  const changed = value.trim() !== fallback.trim();
+  return (
+    <label className="form-field">
+      <span className="prompt-label">
+        {label}
+        {changed ? (
+          <button type="button" className="btn secondary btn-xs" onClick={(e) => { e.preventDefault(); onChange(fallback); }}>
+            Reset to default
+          </button>
+        ) : <span className="cell-sub">default</span>}
+      </span>
+      <textarea className="input-control md-textarea" rows={rows} value={value} onChange={(e) => onChange(e.target.value)} />
+    </label>
+  );
+}

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -39,6 +39,10 @@ class AIConfigurationPublic(BaseModel):
     last_test_message: str | None
     last_tested_at: datetime | None
     mock_mode: bool = False
+    # Claude Code only
+    claude_auth_mode: str | None = None
+    timeout_sec: int | None = None
+    max_budget_usd: float | None = None
 
 
 class AIConfigurationCreate(BaseModel):
@@ -48,6 +52,10 @@ class AIConfigurationCreate(BaseModel):
     custom_model_id: str | None = None
     use_custom_model: bool = False
     api_key: str | None = None
+    # Claude Code only: "oauth_token" (CLAUDE_CODE_OAUTH_TOKEN from .env) or "api_key" (--bare)
+    claude_auth_mode: Literal["oauth_token", "api_key"] | None = None
+    timeout_sec: int | None = Field(default=None, ge=10, le=900)
+    max_budget_usd: float | None = Field(default=None, gt=0, le=100)
 
 
 class AIConfigurationUpdate(BaseModel):
@@ -57,6 +65,9 @@ class AIConfigurationUpdate(BaseModel):
     use_custom_model: bool | None = None
     enabled: bool | None = None
     api_key: str | None = None
+    claude_auth_mode: Literal["oauth_token", "api_key"] | None = None
+    timeout_sec: int | None = Field(default=None, ge=10, le=900)
+    max_budget_usd: float | None = Field(default=None, ge=0, le=100)
 
 
 class AIConfigurationTestResult(BaseModel):

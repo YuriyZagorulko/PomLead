@@ -1,0 +1,756 @@
+"""Generate outreach drafts for partner agencies with Cursor or Claude Code.
+
+A job holds one item per agency. Agencies are processed with bounded
+concurrency; a failure for one agency never stops the batch.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from fastapi import HTTPException
+from sqlalchemy import case, func, or_, select
+from sqlalchemy.orm import Session
+
+from app.ai.providers.base import AgentProvider, GenerateOptions
+from app.ai.providers.claude_code_provider import build_claude_code_provider, claude_model
+from app.ai.providers.cursor_provider import build_cursor_provider
+from app.ai.providers.errors import AIProviderError
+from app.core.ai_enums import AIProviderKind
+from app.core.partner_enums import AGENT_PROVIDERS, CHANNELS, SEQUENCE_STEPS, model_slot
+from app.core.secrets import decrypt_secrets
+from app.models.ai import AIProviderConfiguration, AIProviderSetting
+from app.models.partner_agencies import AgencyContact, OutreachMessage, PartnerAgency, PartnerGenerationJob
+from app.services import partner_agencies as agencies
+from app.services.partner_prompt import OPT_OUT_LINE, build_prompt, check_message, is_blocking, message_schema
+
+log = logging.getLogger(__name__)
+
+GENERATION_STEPS = ("initial", "follow_up_1", "follow_up_2")
+NO_GENERATION_STAGES = frozenset({"do_not_contact", "not_interested"})
+STALE_RUNNING = timedelta(minutes=45)
+STALE_QUEUED = timedelta(minutes=15)
+EDITABLE_STATUSES = frozenset({"draft", "approved"})
+
+
+# ---------------------------------------------------------------- agent resolution
+
+
+@dataclass
+class ResolvedAgent:
+    provider: AgentProvider
+    kind: str
+    model: str | None  # the configuration's model: the fallback when no other model is chosen
+    timeout_sec: float
+    label: str
+
+
+def _config_model(config: dict) -> str | None:
+    model = config.get("custom_model_id") if config.get("use_custom_model") else config.get("model_id")
+    return (model or "").strip() or None
+
+
+def pick_configuration(session: Session, kind: str) -> AIProviderConfiguration | None:
+    """The enabled AI Agents configuration of this type; the active one wins."""
+    active_id = session.scalar(select(AIProviderSetting.active_configuration_id).limit(1))
+    rows = session.scalars(
+        select(AIProviderConfiguration)
+        .where(AIProviderConfiguration.provider_type == kind, AIProviderConfiguration.enabled.is_(True))
+        .order_by(AIProviderConfiguration.id)
+    ).all()
+    return next((item for item in rows if item.id == active_id), rows[0] if rows else None)
+
+
+def configuration_model(row: AIProviderConfiguration | None) -> str | None:
+    if row is None:
+        return None
+    return _config_model(json.loads(row.config_json) if row.config_json else {})
+
+
+def resolve_agent(session: Session, kind: str) -> ResolvedAgent:
+    if kind not in AGENT_PROVIDERS:
+        raise HTTPException(status_code=422, detail=f"Unknown provider: {kind}")
+    row = pick_configuration(session, kind)
+    if row is None:
+        label = "Cursor" if kind == "cursor" else "Claude Code"
+        raise HTTPException(
+            status_code=400,
+            detail=f"No enabled {label} configuration. Add one in Settings → AI Agents.",
+        )
+    config = json.loads(row.config_json) if row.config_json else {}
+    api_key = decrypt_secrets(row.encrypted_secrets).get("api_key") or ""
+    if kind == AIProviderKind.CURSOR.value:
+        if not api_key and not _mock_mode():
+            raise HTTPException(status_code=400, detail="The Cursor configuration has no API key.")
+        return ResolvedAgent(build_cursor_provider(api_key), kind, _config_model(config), 120.0, row.name)
+    provider = build_claude_code_provider(api_key, config)
+    return ResolvedAgent(provider, kind, _config_model(config), float(provider.settings.timeout_sec), row.name)
+
+
+def _mock_mode() -> bool:
+    import os
+
+    return os.getenv("POMLEAD_MOCK_PROVIDERS", "").lower() in ("1", "true", "yes")
+
+
+# ---------------------------------------------------------------- models
+
+CURSOR_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+
+
+def check_model(kind: str, value: str | None) -> str | None:
+    """Normalize a model chosen in settings or the Generate dialog. Empty means "not chosen".
+
+    Claude Code accepts only the haiku/sonnet/opus aliases (they become `--model <alias>`);
+    a Cursor model is an ID from its model list and goes to the Cursor API, never to a CLI.
+    """
+    value = (value or "").strip()
+    if not value:
+        return None
+    if kind == AIProviderKind.CLAUDE_CODE.value:
+        return claude_model(value)
+    if not CURSOR_MODEL_RE.fullmatch(value):
+        raise AIProviderError("invalid_model", f"Not a valid Cursor model ID: '{value[:40]}'")
+    return value
+
+
+def model_for(kind: str, channel: str, step: str, *, override: str | None, config: dict, fallback: str | None) -> str | None:
+    """Model for one message: the Generate dialog's choice, then the channel+step default
+    from Partner Outreach settings, then the AI Agents configuration's model.
+
+    For Claude Code the result is always a whitelisted alias; otherwise AIProviderError is raised,
+    so the CLI never starts with its own default model.
+    """
+    defaults = ((config.get("default_models") or {}).get(kind) or {})
+    for candidate in (override, defaults.get(model_slot(channel, step)), fallback):
+        if (candidate or "").strip():
+            return check_model(kind, candidate)
+    if kind == AIProviderKind.CLAUDE_CODE.value:
+        return claude_model(None)  # raises model_required
+    return None
+
+
+def _planned_slots(params: "GenerationParams") -> list[tuple[str, str]]:
+    pairs = []
+    for channel in params.channels:
+        for step in params.steps:
+            if channel == "linkedin_note" and step != "initial":
+                continue
+            pairs.append((channel, step))
+    return pairs
+
+
+# ---------------------------------------------------------------- settings
+
+
+def generation_config(session: Session) -> dict:
+    return agencies.get_config(session)
+
+
+# ---------------------------------------------------------------- job creation
+
+
+@dataclass
+class GenerationParams:
+    channels: list[str]
+    steps: list[str]
+    contacts: str = "primary"  # "primary" | "all"
+    variants: int = 1
+    skip_without_description: bool = True
+    regenerate_message_id: int | None = None
+    model: str | None = None  # overrides the per channel+step defaults for the whole job
+
+    def to_dict(self) -> dict:
+        return {
+            "channels": self.channels,
+            "steps": self.steps,
+            "contacts": self.contacts,
+            "variants": self.variants,
+            "skip_without_description": self.skip_without_description,
+            "regenerate_message_id": self.regenerate_message_id,
+            "model": self.model,
+        }
+
+
+def model_options(session: Session) -> list[str]:
+    """Models that already produced messages, for the drafts filter."""
+    rows = session.scalars(
+        select(OutreachMessage.agent_model).where(OutreachMessage.agent_model.is_not(None)).distinct()
+    ).all()
+    return sorted(rows)
+
+
+def _skip_reason(agency: PartnerAgency, params: GenerationParams) -> str | None:
+    if agency.stage in NO_GENERATION_STAGES:
+        return f"stage is {agency.stage.replace('_', ' ')}"
+    if params.skip_without_description and not (agency.description or "").strip():
+        return "no description"
+    return None
+
+
+def preview(session: Session, agency_ids: list[int], skip_without_description: bool) -> dict:
+    rows = session.scalars(select(PartnerAgency).where(PartnerAgency.id.in_(agency_ids))).all()
+    params = GenerationParams(channels=["email"], steps=["initial"], skip_without_description=skip_without_description)
+    without_description = sum(1 for row in rows if not (row.description or "").strip())
+    blocked = sum(1 for row in rows if row.stage in NO_GENERATION_STAGES)
+    to_process = sum(1 for row in rows if _skip_reason(row, params) is None)
+    return {
+        "total": len(rows),
+        "without_description": without_description,
+        "blocked_stage": blocked,
+        "to_process": to_process,
+    }
+
+
+def create_job(session: Session, agency_ids: list[int], params: GenerationParams, provider: str) -> PartnerGenerationJob:
+    if not params.channels or any(channel not in CHANNELS for channel in params.channels):
+        raise HTTPException(status_code=422, detail="Choose at least one valid channel")
+    if not params.steps or any(step not in GENERATION_STEPS for step in params.steps):
+        raise HTTPException(status_code=422, detail="Choose at least one valid step")
+    if not 1 <= params.variants <= 3:
+        raise HTTPException(status_code=422, detail="Variants must be between 1 and 3")
+    if params.contacts not in ("primary", "all"):
+        raise HTTPException(status_code=422, detail="contacts must be 'primary' or 'all'")
+    agent = resolve_agent(session, provider)  # fail fast when the provider is not configured
+    _check_job_models(session, agent, params)
+    ids = list(dict.fromkeys(agency_ids))
+    rows = {row.id: row for row in session.scalars(select(PartnerAgency).where(PartnerAgency.id.in_(ids))).all()}
+    items = []
+    for agency_id in ids:
+        agency = rows.get(agency_id)
+        if agency is None:
+            continue
+        reason = _skip_reason(agency, params)
+        items.append(
+            {"agency_id": agency_id, "name": agency.name, "status": "skipped" if reason else "pending", "reason": reason, "errors": [], "created": 0}
+        )
+    if not items:
+        raise HTTPException(status_code=422, detail="No agencies to generate for")
+    job = PartnerGenerationJob(status="queued", provider=provider, params=params.to_dict(), items=items)
+    _recount(job, items)
+    if job.total == 0:
+        job.status = "completed"
+        job.finished_at = _now()
+    session.add(job)
+    session.flush()
+    return job
+
+
+def _check_job_models(session: Session, agent: ResolvedAgent, params: GenerationParams) -> None:
+    """Validate the chosen model and make sure every planned message has one (422 otherwise)."""
+    config = generation_config(session)
+    try:
+        params.model = check_model(agent.kind, params.model)
+        for channel, step in _planned_slots(params):
+            model_for(agent.kind, channel, step, override=params.model, config=config, fallback=agent.model)
+    except AIProviderError as exc:
+        hint = " Pick a model in the dialog or set defaults in Settings → Partner Outreach." if exc.error_type == "model_required" else ""
+        raise HTTPException(status_code=422, detail=exc.message + hint) from exc
+
+
+def create_regenerate_job(
+    session: Session, message_id: int, provider: str | None, model: str | None = None
+) -> PartnerGenerationJob:
+    message = session.get(OutreachMessage, message_id)
+    if message is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    if message.status not in EDITABLE_STATUSES and message.status != "failed":
+        raise HTTPException(status_code=409, detail=f"A {message.status} message cannot be regenerated")
+    if message.sequence_step not in GENERATION_STEPS:
+        raise HTTPException(status_code=422, detail="Custom messages cannot be regenerated")
+    kind = provider or message.agent_provider or generation_config(session).get("default_provider") or "cursor"
+    agent = resolve_agent(session, kind)
+    agency = agencies.get_agency(session, message.agency_id)
+    if not (model or "").strip() and kind == message.agent_provider:
+        model = message.agent_model  # same model as before, so variants stay comparable
+    params = GenerationParams(
+        channels=[message.channel],
+        steps=[message.sequence_step],
+        variants=1,
+        skip_without_description=False,
+        regenerate_message_id=message.id,
+        model=model,
+    )
+    _check_job_models(session, agent, params)
+    items = [{"agency_id": agency.id, "name": agency.name, "status": "pending", "reason": None, "errors": [], "created": 0}]
+    job = PartnerGenerationJob(status="queued", provider=kind, params=params.to_dict(), items=items)
+    _recount(job, items)
+    session.add(job)
+    session.flush()
+    return job
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _recount(job: PartnerGenerationJob, items: list[dict]) -> None:
+    job.items = [dict(item) for item in items]  # reassign so the JSON column is saved
+    job.skipped_count = sum(1 for item in items if item["status"] == "skipped")
+    job.total = len(items) - job.skipped_count
+    job.done_count = sum(1 for item in items if item["status"] in ("done", "partial", "failed"))
+    job.failed_count = sum(1 for item in items if item["status"] in ("failed", "partial"))
+    job.messages_created = sum(int(item.get("created") or 0) for item in items)
+
+
+def reconcile_stale(session: Session, job: PartnerGenerationJob) -> None:
+    updated = job.updated_at or job.created_at
+    if updated is None:
+        return
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    age = _now() - updated
+    if (job.status == "running" and age > STALE_RUNNING) or (job.status == "queued" and age > STALE_QUEUED):
+        items = [dict(item) for item in job.items]
+        for item in items:
+            if item["status"] in ("pending", "running"):
+                item["status"] = "failed"
+                item["errors"] = [*item.get("errors", []), "The worker stopped before this agency was processed."]
+        _recount(job, items)
+        job.status = "failed"
+        job.error = "The generation worker stopped responding. Start it again with the same selection."
+        job.finished_at = _now()
+        session.flush()
+
+
+# ---------------------------------------------------------------- generation for one agency
+
+
+@dataclass
+class AgencyOutcome:
+    created: int = 0
+    attempted: int = 0
+    errors: list[str] = field(default_factory=list)
+    cost: Decimal = Decimal("0")
+    notes: list[str] = field(default_factory=list)
+
+
+def _contacts_for(agency: PartnerAgency, mode: str) -> list[AgencyContact | None]:
+    usable = [contact for contact in agency.contacts if not contact.do_not_contact]
+    if not agency.contacts:
+        return [None]  # no named contact: write to the team
+    if not usable:
+        return []
+    if mode == "all":
+        return usable
+    primary = next((contact for contact in usable if contact.is_primary), None)
+    return [primary or usable[0]]
+
+
+def _history(session: Session, agency_id: int, contact_id: int | None, channel: str, exclude_id: int | None) -> list[dict]:
+    """Earlier messages for context: everything sent to the agency, plus this thread's drafts."""
+    stmt = select(OutreachMessage).where(OutreachMessage.agency_id == agency_id)
+    if exclude_id:
+        stmt = stmt.where(OutreachMessage.id != exclude_id)
+    thread = (OutreachMessage.channel == channel) & (
+        OutreachMessage.contact_id.is_(None) if contact_id is None else OutreachMessage.contact_id == contact_id
+    )
+    stmt = stmt.where(or_(OutreachMessage.status == "sent", thread & OutreachMessage.status.in_(("draft", "approved", "scheduled"))))
+    rows = session.scalars(stmt.order_by(OutreachMessage.created_at, OutreachMessage.id)).all()
+    # Keep one variant per thread step (the first) so the context stays short.
+    seen: set[tuple] = set()
+    history = []
+    for row in rows:
+        key = (row.channel, row.sequence_step, row.contact_id, row.status == "sent")
+        if row.status != "sent" and key in seen:
+            continue
+        seen.add(key)
+        history.append(
+            {
+                "channel": row.channel,
+                "step": row.sequence_step,
+                "status": row.status,
+                "subject": row.subject,
+                "body": row.body,
+                "sent_at": row.sent_at.isoformat() if row.sent_at else None,
+            }
+        )
+    return history[-8:]
+
+
+def _units(agency: PartnerAgency, params: GenerationParams) -> tuple[list[tuple], list[str]]:
+    units, notes = [], []
+    contacts = _contacts_for(agency, params.contacts)
+    if not contacts:
+        return [], ["every contact is marked do-not-contact"]
+    for contact in contacts:
+        for channel in params.channels:
+            if channel == "email" and contact is not None and not contact.email:
+                notes.append(f"email skipped for {contact.full_name}: no email address")
+                continue
+            if channel == "email" and contact is None and not agency.general_email:
+                notes.append("email skipped: no contact email or general email")
+                continue
+            if channel != "email" and contact is None:
+                notes.append(f"{channel} skipped: needs a named contact")
+                continue
+            for step in params.steps:
+                if channel == "linkedin_note" and step != "initial":
+                    continue  # a connection note is sent once
+                units.append((contact, channel, step))
+    return units, notes
+
+
+def generate_for_agency(
+    session: Session,
+    agency_id: int,
+    params: GenerationParams,
+    agent: ResolvedAgent,
+    config: dict,
+) -> AgencyOutcome:
+    outcome = AgencyOutcome()
+    agency = session.get(PartnerAgency, agency_id)
+    if agency is None:
+        outcome.errors.append("Agency was deleted")
+        return outcome
+    target = session.get(OutreachMessage, params.regenerate_message_id) if params.regenerate_message_id else None
+    if params.regenerate_message_id and target is None:
+        outcome.errors.append("Message was deleted")
+        return outcome
+    if target is not None:
+        units = [(target.contact, target.channel, target.sequence_step)]
+    else:
+        units, outcome.notes = _units(agency, params)
+    opt_out = config.get("opt_out_line") or OPT_OUT_LINE
+    for contact, channel, step in units:
+        outcome.attempted += 1
+        who = contact.full_name if contact else "team"
+        try:
+            model = model_for(agent.kind, channel, step, override=params.model, config=config, fallback=agent.model)
+        except AIProviderError as exc:
+            outcome.errors.append(f"{channel}/{step} for {who}: {exc.message}")
+            continue
+        history = _history(session, agency.id, contact.id if contact else None, channel, target.id if target else None)
+        system, user = build_prompt(
+            config, agency=agency, contact=contact, channel=channel, step=step, previous_messages=history, variants=params.variants
+        )
+        result = agent.provider.generate(
+            user,
+            GenerateOptions(system=system, json_schema=message_schema(channel), model=model, timeout_sec=agent.timeout_sec),
+        )
+        if result.cost_usd:
+            outcome.cost += Decimal(str(result.cost_usd))
+            log.info(
+                "partner generation cost agency=%s channel=%s step=%s model=%s cost_usd=%.4f",
+                agency.id, channel, step, model, result.cost_usd,
+            )
+        if not result.ok:
+            outcome.errors.append(f"{channel}/{step} for {who}: {result.error}")
+            continue
+        variants = (result.structured or {}).get("variants") or []
+        variants = [item for item in variants if isinstance(item, dict) and str(item.get("body") or "").strip()]
+        if not variants:
+            outcome.errors.append(f"{channel}/{step} for {who}: the agent returned no message")
+            continue
+        variants = variants[: params.variants]
+        if target is not None:
+            _apply(target, variants[0], channel, step, agent.kind, model, result.cost_usd, opt_out)
+            target.status = "draft"
+            target.error = None
+            outcome.created += 1
+        else:
+            next_variant = _next_variant(session, agency.id, contact.id if contact else None, channel, step)
+            share = (Decimal(str(result.cost_usd)) / len(variants)) if result.cost_usd else None
+            for offset, item in enumerate(variants):
+                message = OutreachMessage(
+                    agency_id=agency.id,
+                    contact_id=contact.id if contact else None,
+                    channel=channel,
+                    sequence_step=step,
+                    variant_no=next_variant + offset,
+                    status="draft",
+                    body="",
+                    warnings=[],
+                )
+                _apply(message, item, channel, step, agent.kind, model, share, opt_out)
+                session.add(message)
+                outcome.created += 1
+        session.flush()  # later steps see these drafts as history
+    session.commit()
+    return outcome
+
+
+def _apply(
+    message: OutreachMessage, item: dict, channel: str, step: str, provider: str, model: str | None, cost, opt_out: str
+) -> None:
+    subject, body, warnings = check_message(
+        channel=channel, step=step, subject=item.get("subject"), body=str(item.get("body") or ""), opt_out_line=opt_out
+    )
+    message.subject = subject
+    message.body = body
+    message.warnings = warnings
+    message.low_personalization = bool(item.get("low_personalization"))
+    message.personalization_note = (str(item.get("personalization_note") or "").strip() or None)
+    message.agent_provider = provider
+    message.agent_model = model
+    message.generation_cost_usd = Decimal(str(cost)).quantize(Decimal("0.0001")) if cost else None
+
+
+def _next_variant(session: Session, agency_id: int, contact_id: int | None, channel: str, step: str) -> int:
+    stmt = select(func.max(OutreachMessage.variant_no)).where(
+        OutreachMessage.agency_id == agency_id,
+        OutreachMessage.channel == channel,
+        OutreachMessage.sequence_step == step,
+        OutreachMessage.contact_id.is_(None) if contact_id is None else OutreachMessage.contact_id == contact_id,
+    )
+    return int(session.scalar(stmt) or 0) + 1
+
+
+# ---------------------------------------------------------------- job execution
+
+SessionFactory = Callable[[], Session]
+
+
+def execute_job(
+    job_id: int,
+    session_factory: SessionFactory,
+    *,
+    agent_override: ResolvedAgent | None = None,
+) -> PartnerGenerationJob | None:
+    """Run a job to completion. Each agency gets its own session; this one tracks progress.
+
+    Returns the job detached from its (closed) session with every attribute loaded.
+    """
+    session = session_factory()
+    try:
+        job = _execute(session, job_id, session_factory, agent_override)
+        if job is not None:
+            session.refresh(job)
+            session.expunge(job)
+        return job
+    finally:
+        session.close()
+
+
+def _execute(
+    session: Session,
+    job_id: int,
+    session_factory: SessionFactory,
+    agent_override: ResolvedAgent | None,
+) -> PartnerGenerationJob | None:
+    job = session.get(PartnerGenerationJob, job_id)
+    if job is None or job.status not in ("queued", "running"):
+        return job
+    items = [dict(item) for item in job.items]
+    params = GenerationParams(**{key: value for key, value in (job.params or {}).items() if key in GenerationParams.__dataclass_fields__})
+    config = generation_config(session)
+    try:
+        agent = agent_override or resolve_agent(session, job.provider)
+    except HTTPException as exc:
+        for item in items:
+            if item["status"] == "pending":
+                item["status"] = "failed"
+                item["errors"] = [str(exc.detail)]
+        _recount(job, items)
+        job.status = "failed"
+        job.error = str(exc.detail)
+        job.finished_at = _now()
+        session.commit()
+        return job
+    job.status = "running"
+    job.error = None
+    session.commit()
+
+    pending = [item for item in items if item["status"] == "pending"]
+    concurrency = max(1, min(int(config.get("generation_concurrency") or 2), 8))
+    total_cost = Decimal(str(job.cost_usd or 0))
+
+    def work(agency_id: int) -> AgencyOutcome:
+        worker_session = session_factory()
+        try:
+            return generate_for_agency(worker_session, agency_id, params, agent, config)
+        except Exception as exc:  # one agency must never stop the batch
+            worker_session.rollback()
+            log.exception("partner generation failed for agency %s", agency_id)
+            return AgencyOutcome(attempted=1, errors=[f"Unexpected error: {str(exc)[:300]}"])
+        finally:
+            worker_session.close()
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = {}
+        for item in pending:
+            item["status"] = "running"
+            futures[pool.submit(work, item["agency_id"])] = item
+        _recount(job, items)
+        session.commit()
+        for future in as_completed(futures):
+            item = futures[future]
+            outcome = future.result()
+            item["created"] = outcome.created
+            item["errors"] = outcome.errors[:20]
+            item["notes"] = outcome.notes[:20]
+            if outcome.errors and outcome.created == 0:
+                item["status"] = "failed"
+            elif outcome.errors:
+                item["status"] = "partial"
+            elif outcome.created == 0:
+                item["status"] = "skipped"
+                item["reason"] = "; ".join(outcome.notes) or "nothing to generate"
+            else:
+                item["status"] = "done"
+            total_cost += outcome.cost
+            job.cost_usd = total_cost.quantize(Decimal("0.0001")) if total_cost else None
+            _recount(job, items)
+            session.commit()
+
+    processed = [item for item in items if item["status"] != "skipped"]
+    all_failed = bool(processed) and all(item["status"] == "failed" for item in processed)
+    job.status = "failed" if all_failed else "completed"
+    if job.failed_count:
+        job.error = f"{job.failed_count} of {job.total} agencies had errors."
+    job.finished_at = _now()
+    session.commit()
+    return job
+
+
+def mark_dispatch_failure(session: Session, job: PartnerGenerationJob, message: str) -> None:
+    items = [dict(item) for item in job.items]
+    for item in items:
+        if item["status"] == "pending":
+            item["status"] = "failed"
+            item["errors"] = [message]
+    _recount(job, items)
+    job.status = "failed"
+    job.error = message
+    job.finished_at = _now()
+
+
+def job_out(job: PartnerGenerationJob) -> dict:
+    return {
+        "id": job.id,
+        "status": job.status,
+        "provider": job.provider,
+        "params": dict(job.params or {}),
+        "items": list(job.items or []),
+        "total": job.total,
+        "done": job.done_count,
+        "failed": job.failed_count,
+        "skipped": job.skipped_count,
+        "messages_created": job.messages_created,
+        "cost_usd": float(job.cost_usd) if job.cost_usd is not None else None,
+        "error": job.error,
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+    }
+
+
+# ---------------------------------------------------------------- drafts
+
+
+def get_message(session: Session, message_id: int) -> OutreachMessage:
+    row = session.get(OutreachMessage, message_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return row
+
+
+def edit_message(session: Session, message: OutreachMessage, subject: str | None, body: str | None) -> OutreachMessage:
+    if message.status not in EDITABLE_STATUSES:
+        raise HTTPException(status_code=409, detail=f"A {message.status} message cannot be edited")
+    opt_out = generation_config(session).get("opt_out_line") or OPT_OUT_LINE
+    new_subject, new_body, warnings = check_message(
+        channel=message.channel,
+        step=message.sequence_step,
+        subject=subject if subject is not None else message.subject,
+        body=body if body is not None else message.body,
+        opt_out_line=opt_out,
+    )
+    message.subject = new_subject
+    message.body = new_body
+    message.warnings = warnings
+    if message.status == "approved":
+        message.status = "draft"  # edited text needs approval again
+    session.flush()
+    return message
+
+
+def approve(session: Session, message: OutreachMessage) -> None:
+    if message.status == "approved":
+        return
+    if message.status != "draft":
+        raise HTTPException(status_code=409, detail=f"Only drafts can be approved (this one is {message.status})")
+    if is_blocking(message.warnings):
+        raise HTTPException(status_code=422, detail="Fix the draft first: " + ", ".join(sorted(set(message.warnings))))
+    message.status = "approved"
+
+
+def bulk_approve(session: Session, ids: list[int]) -> dict:
+    approved, blocked, skipped = 0, [], 0
+    for message in session.scalars(select(OutreachMessage).where(OutreachMessage.id.in_(ids))).all():
+        if message.status == "approved":
+            continue
+        if message.status != "draft":
+            skipped += 1
+            continue
+        if is_blocking(message.warnings):
+            blocked.append(message.id)
+            continue
+        message.status = "approved"
+        approved += 1
+    session.flush()
+    return {"approved": approved, "blocked": blocked, "skipped": skipped}
+
+
+def delete_messages(session: Session, ids: list[int]) -> int:
+    rows = session.scalars(select(OutreachMessage).where(OutreachMessage.id.in_(ids))).all()
+    deleted = 0
+    for row in rows:
+        if row.status in ("sent", "sending"):
+            continue  # keep the record of what was sent
+        session.delete(row)
+        deleted += 1
+    session.flush()
+    return deleted
+
+
+def list_messages(
+    session: Session,
+    *,
+    status: str | None,
+    channel: str | None,
+    step: str | None,
+    provider: str | None,
+    agency_id: int | None,
+    model: str | None = None,
+    q: str | None,
+    page: int,
+    page_size: int,
+) -> tuple[list[tuple[OutreachMessage, PartnerAgency]], int]:
+    stmt = select(OutreachMessage, PartnerAgency).join(PartnerAgency, PartnerAgency.id == OutreachMessage.agency_id)
+    if status:
+        stmt = stmt.where(OutreachMessage.status == status)
+    if channel:
+        stmt = stmt.where(OutreachMessage.channel == channel)
+    if step:
+        stmt = stmt.where(OutreachMessage.sequence_step == step)
+    if provider:
+        stmt = stmt.where(OutreachMessage.agent_provider == provider)
+    if agency_id:
+        stmt = stmt.where(OutreachMessage.agency_id == agency_id)
+    if model:
+        stmt = stmt.where(OutreachMessage.agent_model == model)
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(PartnerAgency.name.ilike(like), OutreachMessage.body.ilike(like), OutreachMessage.subject.ilike(like)))
+    total = int(session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    rows = session.execute(
+        stmt.order_by(
+            PartnerAgency.name,
+            OutreachMessage.agency_id,
+            case({value: index for index, value in enumerate(CHANNELS)}, value=OutreachMessage.channel),
+            case({value: index for index, value in enumerate(SEQUENCE_STEPS)}, value=OutreachMessage.sequence_step),
+            OutreachMessage.contact_id,
+            OutreachMessage.variant_no,
+            OutreachMessage.id,
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    return [(row[0], row[1]) for row in rows], total

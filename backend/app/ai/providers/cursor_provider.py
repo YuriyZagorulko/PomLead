@@ -5,8 +5,9 @@ import time
 
 import httpx
 
-from app.ai.providers.base import AIConnectionTestResult, AIModelInfo, ProviderConfigContext
+from app.ai.providers.base import AgentResult, AIConnectionTestResult, AIModelInfo, GenerateOptions, ProviderConfigContext
 from app.ai.providers.errors import AIProviderError
+from app.ai.structured import extract_json, schema_instruction, validate
 from app.core.ai_enums import AIProviderKind, AIProviderRuntime
 
 CURSOR_WORKER_URL = os.getenv("CURSOR_WORKER_URL", "http://pomlead-cursor-worker:8099")
@@ -131,6 +132,40 @@ class CursorProvider:
             raise AIProviderError("empty_response", "The Cursor agent returned an empty message")
         return text
 
+    def generate(self, prompt: str, options: GenerateOptions) -> AgentResult:
+        """Generate through the Cursor agent.
+
+        Cursor has no schema support, so with a schema the JSON is parsed from the
+        text and validated here; an invalid answer gets one automatic retry.
+        """
+        system = options.system or ""
+        if options.json_schema is None:
+            try:
+                return AgentResult(text=self.complete(system, prompt, options.model))
+            except AIProviderError as exc:
+                return AgentResult(error=exc.message, error_code=exc.error_type)
+        system = (system + "\n\n" + schema_instruction(options.json_schema)).strip()
+        last_error = "Invalid JSON"
+        for attempt in (1, 2):
+            try:
+                text = self.complete(system, prompt, options.model)
+            except AIProviderError as exc:
+                return AgentResult(error=exc.message, error_code=exc.error_type, attempts=attempt)
+            try:
+                value = extract_json(text)
+            except ValueError as exc:
+                last_error = str(exc)
+                continue
+            problems = validate(value, options.json_schema)
+            if not problems:
+                return AgentResult(text=text, structured=value, attempts=attempt)
+            last_error = "; ".join(problems[:5])
+        return AgentResult(
+            error=f"Cursor returned JSON that does not match the schema after 2 attempts: {last_error}",
+            error_code="invalid_json",
+            attempts=2,
+        )
+
     def test_connection(self, ctx: ProviderConfigContext) -> AIConnectionTestResult:
         model = ctx.effective_model()
         try:
@@ -154,6 +189,10 @@ class CursorProvider:
 
 class MockCursorProvider(CursorProvider):
     def complete(self, system: str, user: str, model_id: str | None) -> str:
+        if "JSON Schema" in system:
+            from app.ai.mock_agent import mock_structured_json
+
+            return mock_structured_json(system + "\n" + user)
         who = user[:60] if user else "contact"
         return f"Hello — I noticed your work ({who}). I'd like to connect about a relevant opportunity."
 

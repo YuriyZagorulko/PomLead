@@ -53,3 +53,39 @@ class ProviderCatalogEntry:
     runtime: AIProviderRuntime
     supports_live_models: bool = True
     test_warning: str | None = None
+
+
+# ---------------------------------------------------------------- agent generation
+
+
+@dataclass
+class GenerateOptions:
+    """Options for one agent generation call."""
+
+    system: str | None = None
+    # When set, the provider must return an object matching this JSON Schema in AgentResult.structured.
+    json_schema: dict[str, Any] | None = None
+    model: str | None = None
+    timeout_sec: float = 120.0
+    max_budget_usd: float | None = None
+
+
+@dataclass
+class AgentResult:
+    text: str | None = None
+    structured: dict[str, Any] | None = None
+    cost_usd: float | None = None
+    error: str | None = None
+    # Short machine-readable reason for errors (timeout, auth, no_structured_output, invalid_json, ...).
+    error_code: str | None = None
+    attempts: int = 1
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+class AgentProvider(Protocol):
+    """Common interface for agents that generate text (Cursor, Claude Code)."""
+
+    def generate(self, prompt: str, options: GenerateOptions) -> AgentResult: ...

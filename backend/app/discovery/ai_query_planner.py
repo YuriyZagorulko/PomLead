@@ -75,6 +75,14 @@ def complete_with_active_provider(session: Session, system: str, user: str) -> s
         model = config.get("custom_model_id") if config.get("use_custom_model") else config.get("model_id")
         provider = build_cursor_provider(api_key)
         return provider.complete(system, user, model)
+    if kind == AIProviderKind.CLAUDE_CODE:
+        from app.ai.providers.claude_code_provider import build_claude_code_provider
+
+        secrets = decrypt_secrets(row.encrypted_secrets)
+        config = json.loads(row.config_json) if row.config_json else {}
+        model = config.get("custom_model_id") if config.get("use_custom_model") else config.get("model_id")
+        provider = build_claude_code_provider(secrets.get("api_key") or "", config)
+        return provider.complete(system, user, model)
     raise RuntimeError(f"Provider {kind.value} cannot generate outreach messages")
 
 

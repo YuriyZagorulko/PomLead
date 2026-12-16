@@ -23,6 +23,7 @@ celery_app.conf.update(
         "app.tasks.company_research",
         "app.tasks.crm_enrichment",
         "app.tasks.crm_outreach",
+        "app.tasks.partner_agencies",
     ),
 )
 

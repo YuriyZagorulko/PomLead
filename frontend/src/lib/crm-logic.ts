@@ -6,6 +6,7 @@ export const PRIMARY_NAV = [
   { href: "/enrichment", label: "Enrichment" },
   { href: "/tags", label: "Tags" },
   { href: "/outreach", label: "LinkedIn Outreach" },
+  { href: "/partner-agencies", label: "Partner Agencies" },
 ] as const;
 
 export const OUTREACH_STATUSES = [
@@ -66,6 +67,7 @@ export const SETTINGS_NAV = [
   { href: "/settings/directories", label: "Directories" },
   { href: "/settings/integrations", label: "Integrations" },
   { href: "/settings/ai-agents", label: "AI Agents" },
+  { href: "/settings/partner-outreach", label: "Partner Outreach" },
 ] as const;
 
 export const REMOVED_ROUTES = [

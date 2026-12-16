@@ -14,7 +14,7 @@ async def test_provider_catalog(async_client: AsyncClient):
     r = await async_client.get("/api/v1/ai/providers")
     assert r.status_code == 200
     types = {p["provider_type"] for p in r.json()}
-    assert types == {"openai", "openrouter", "anthropic", "cursor"}
+    assert types == {"openai", "openrouter", "anthropic", "cursor", "claude_code"}
     cursor = next(p for p in r.json() if p["provider_type"] == "cursor")
     assert cursor["runtime"] == "agent_runtime"
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -12,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.providers.base import ProviderConfigContext
+from app.ai.providers.claude_code_provider import ClaudeCodeSettings
 from app.ai.providers.errors import AIProviderError
 from app.ai.providers.factory import AIProviderFactory
 from app.core.ai_enums import AI_PROVIDER_LABELS, AI_PROVIDER_RUNTIME, AIProviderKind
@@ -105,7 +107,37 @@ def _to_public(
         last_test_message=row.last_test_message,
         last_tested_at=row.last_tested_at,
         mock_mode=_mock_mode(),
+        **_claude_public(kind, config),
     )
+
+
+def _claude_public(kind: AIProviderKind, config: dict) -> dict:
+    if kind != AIProviderKind.CLAUDE_CODE:
+        return {}
+    settings = ClaudeCodeSettings.from_config(config)
+    return {
+        "claude_auth_mode": settings.auth_mode,
+        "timeout_sec": settings.timeout_sec,
+        "max_budget_usd": settings.max_budget_usd,
+    }
+
+
+def _apply_claude_fields(config: dict, data) -> None:
+    """Store Claude Code settings; an explicit max_budget_usd of 0 clears the limit."""
+    if data.claude_auth_mode is not None:
+        config["claude_auth_mode"] = data.claude_auth_mode
+    if data.timeout_sec is not None:
+        config["timeout_sec"] = data.timeout_sec
+    if data.max_budget_usd is not None:
+        config["max_budget_usd"] = data.max_budget_usd or None
+
+
+def _needs_api_key(kind: AIProviderKind, config: dict) -> bool:
+    if kind == AIProviderKind.CURSOR:
+        return False
+    if kind == AIProviderKind.CLAUDE_CODE:
+        return ClaudeCodeSettings.from_config(config).auth_mode == "api_key"
+    return True
 
 
 async def provider_catalog() -> list[ProviderCatalogItem]:
@@ -151,10 +183,12 @@ async def create_configuration(
         "custom_model_id": data.custom_model_id,
         "use_custom_model": data.use_custom_model,
     }
+    if data.provider_type == AIProviderKind.CLAUDE_CODE:
+        _apply_claude_fields(config, data)
     secrets: dict[str, str] = {}
     if data.api_key and data.api_key.strip():
         secrets["api_key"] = data.api_key.strip()
-    elif not _mock_mode() and data.provider_type != AIProviderKind.CURSOR:
+    elif not _mock_mode() and _needs_api_key(data.provider_type, config):
         raise HTTPException(status_code=400, detail="API key is required")
 
     row = AIProviderConfiguration(
@@ -168,7 +202,7 @@ async def create_configuration(
     effective = ctx.effective_model()
     if effective:
         try:
-            impl = AIProviderFactory.create(data.provider_type, secrets.get("api_key", ""))
+            impl = AIProviderFactory.create(data.provider_type, secrets.get("api_key", ""), config)
             ok, err = impl.validate_model_id(effective)
         except AIProviderError:
             ok, err = True, None
@@ -201,13 +235,17 @@ async def update_configuration(
         current = decrypt_secrets(row.encrypted_secrets)
         current["api_key"] = data.api_key.strip()
         row.encrypted_secrets = encrypt_secrets(current)
+    if AIProviderKind(row.provider_type) == AIProviderKind.CLAUDE_CODE:
+        _apply_claude_fields(config, data)
+        if not _mock_mode() and _needs_api_key(AIProviderKind.CLAUDE_CODE, config) and not _get_api_key(row):
+            raise HTTPException(status_code=400, detail="API key mode needs an Anthropic API key")
 
     ctx = _config_ctx(config)
     effective = ctx.effective_model()
     if effective:
         secrets = decrypt_secrets(row.encrypted_secrets)
         try:
-            impl = AIProviderFactory.create(AIProviderKind(row.provider_type), secrets.get("api_key", ""))
+            impl = AIProviderFactory.create(AIProviderKind(row.provider_type), secrets.get("api_key", ""), config)
             ok, err = impl.validate_model_id(effective)
         except AIProviderError:
             ok, err = True, None
@@ -254,7 +292,9 @@ async def test_configuration(session: AsyncSession, config_id: int) -> AIConfigu
     if not row:
         raise HTTPException(status_code=404, detail="Configuration not found")
     api_key = _get_api_key(row)
-    if not api_key and not _mock_mode():
+    config = _parse_config(row.config_json)
+    kind = AIProviderKind(row.provider_type)
+    if not api_key and not _mock_mode() and (kind != AIProviderKind.CLAUDE_CODE or _needs_api_key(kind, config)):
         row.last_test_status = "not_configured"
         row.last_test_message = "No API key configured."
         row.last_tested_at = datetime.now(timezone.utc)
@@ -263,11 +303,10 @@ async def test_configuration(session: AsyncSession, config_id: int) -> AIConfigu
             message=row.last_test_message,
             connection_status="failed",
         )
-    config = _parse_config(row.config_json)
     ctx = _config_ctx(config)
     try:
-        impl = AIProviderFactory.create(AIProviderKind(row.provider_type), api_key or "mock")
-        result = impl.test_connection(ctx)
+        impl = AIProviderFactory.create(kind, api_key or ("" if kind == AIProviderKind.CLAUDE_CODE else "mock"), config)
+        result = await asyncio.to_thread(impl.test_connection, ctx)
     except AIProviderError as exc:
         row.last_test_status = "error"
         row.last_test_message = exc.message
@@ -296,6 +335,14 @@ async def list_configuration_models(session: AsyncSession, config_id: int) -> AI
         return cached[1]
 
     api_key = _get_api_key(row)
+    if AIProviderKind(row.provider_type) == AIProviderKind.CLAUDE_CODE:
+        models, source = AIProviderFactory.create(AIProviderKind.CLAUDE_CODE, api_key).list_models()
+        return AIModelListResponse(
+            configuration_id=config_id,
+            models=[AIModelOption(id=m.id, name=m.name) for m in models],
+            source=source,
+            message="Claude Code runs only with haiku, sonnet or opus.",
+        )
     if not api_key and not _mock_mode():
         raise HTTPException(
             status_code=400,

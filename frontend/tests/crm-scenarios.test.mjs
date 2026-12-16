@@ -46,10 +46,12 @@ test("primary navigation has the CRM sections and no retired links", () => {
     "/enrichment",
     "/tags",
     "/outreach",
+    "/partner-agencies",
     "/settings",
     "/settings/directories",
     "/settings/integrations",
     "/settings/ai-agents",
+    "/settings/partner-outreach",
   ]);
   assert.deepEqual(logic.removedNavHits(hrefs), []);
 });
