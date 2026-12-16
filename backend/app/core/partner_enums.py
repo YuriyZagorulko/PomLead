@@ -58,7 +58,8 @@ MANUAL_EVENT_STAGES: dict[str, str | None] = {
     "call_done": "call_done",
 }
 
-DEFAULT_RESTRICTED_EMAIL_COUNTRIES = ("DE", "AT", "CH", "NL", "IT")
+# Empty by default; the user fills restricted_email_countries in settings if needed.
+DEFAULT_RESTRICTED_EMAIL_COUNTRIES: tuple[str, ...] = ()
 
 # Calendar days (Europe/Kyiv) are the user's working days.
 USER_TIMEZONE = "Europe/Kyiv"

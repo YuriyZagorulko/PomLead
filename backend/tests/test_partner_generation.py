@@ -375,7 +375,7 @@ def test_unexpected_exception_for_one_agency_does_not_stop_batch(session_factory
     assert "boom" in next(item for item in job.items if item["name"] == "Broken Co")["errors"][0]
 
 
-def test_contacts_without_email_skip_the_email_channel(session_factory):
+def test_contact_without_email_and_no_general_email_skips_the_email_channel(session_factory):
     with session_factory() as s:
         agency = agencies.create_agency(s, AgencyCreate(name="Li", website="li.example", description="x",
                                                        contacts=[ContactIn(full_name="Dee", linkedin_url="linkedin.com/in/dee")]))
@@ -384,7 +384,52 @@ def test_contacts_without_email_skip_the_email_channel(session_factory):
     job = gen.execute_job(_job(session_factory, [agency_id], channels=["email"], steps=["initial"]), session_factory,
                           agent_override=_agent(FakeAgent()))
     item = job.items[0]
-    assert item["status"] == "skipped" and "no email address" in item["reason"]
+    assert item["status"] == "skipped" and "no contact email or general email" in item["reason"]
+
+
+def test_contact_without_email_gets_the_email_at_the_general_address(session_factory):
+    with session_factory() as s:
+        agency = agencies.create_agency(s, AgencyCreate(name="Gi", website="gi.example", description="x",
+                                                       general_email="hello@gi.example",
+                                                       contacts=[ContactIn(full_name="Julien Kreuk", role="Founder")]))
+        s.commit()
+        agency_id = agency.id
+    fake = FakeAgent()
+    job = gen.execute_job(_job(session_factory, [agency_id], channels=["email"], steps=["initial"]), session_factory,
+                          agent_override=_agent(fake))
+    assert job.items[0]["status"] == "done"
+    assert '"name": "Julien Kreuk"' in fake.prompts[0]
+    assert "general inbox" in fake.prompts[0] and "greet this person by first name" in fake.prompts[0]
+    with session_factory() as s:
+        message = s.scalar(select(OutreachMessage))
+        assert message.contact is not None and message.contact.full_name == "Julien Kreuk"
+        out = agencies.message_out(message, {message.contact.id: message.contact.full_name})
+        assert (out.recipient_email, out.recipient_is_general) == ("hello@gi.example", True)
+
+
+def test_agency_without_contacts_is_greeted_hi_there(session_factory):
+    with session_factory() as s:
+        agency = agencies.create_agency(s, AgencyCreate(name="Ni", website="ni.example", description="x",
+                                                       general_email="hello@ni.example"))
+        s.commit()
+        agency_id = agency.id
+    fake = FakeAgent()
+    gen.execute_job(_job(session_factory, [agency_id], channels=["email"], steps=["initial"]), session_factory,
+                    agent_override=_agent(fake))
+    assert 'greet with \\"Hi there\\"' in fake.prompts[0]
+
+
+def test_email_recipient_prefers_the_contact_address(db_session):
+    agency = agencies.create_agency(db_session, AgencyCreate(
+        name="R", website="r.example", general_email="info@r.example",
+        contacts=[ContactIn(full_name="Ann", email="ann@r.example"), ContactIn(full_name="Bob")],
+    ))
+    ann, bob = sorted(agency.contacts, key=lambda c: c.full_name)
+    assert agencies.email_recipient(agency, ann) == ("ann@r.example", False)
+    assert agencies.email_recipient(agency, bob) == ("info@r.example", True)
+    assert agencies.email_recipient(agency, None) == ("info@r.example", True)
+    agency.general_email = None
+    assert agencies.email_recipient(agency, bob) == (None, False)
 
 
 def test_regenerate_replaces_the_same_message(session_factory):
@@ -469,8 +514,23 @@ def test_preview_counts(db_session):
     a = agencies.create_agency(db_session, AgencyCreate(name="A", website="a.example", description="d"))
     b = agencies.create_agency(db_session, AgencyCreate(name="B", website="b.example"))
     c = agencies.create_agency(db_session, AgencyCreate(name="C", website="c.example", description="d", stage="do_not_contact"))
-    assert gen.preview(db_session, [a.id, b.id, c.id], True) == {"total": 3, "without_description": 1, "blocked_stage": 1, "to_process": 1}
+    assert gen.preview(db_session, [a.id, b.id, c.id], True) == {
+        "total": 3, "without_description": 1, "blocked_stage": 1, "to_process": 1,
+        "emails_to_contact": 0, "emails_to_general": 0, "emails_without_address": 1,
+    }
     assert gen.preview(db_session, [a.id, b.id, c.id], False)["to_process"] == 2
+
+
+def test_preview_counts_emails_to_the_general_address(db_session):
+    personal = agencies.create_agency(db_session, AgencyCreate(
+        name="P", website="p.example", description="d", contacts=[ContactIn(full_name="Ann", email="ann@p.example")]))
+    named = agencies.create_agency(db_session, AgencyCreate(
+        name="N", website="n.example", description="d", general_email="hi@n.example", contacts=[ContactIn(full_name="Bo")]))
+    team = agencies.create_agency(db_session, AgencyCreate(name="T", website="t.example", description="d", general_email="hi@t.example"))
+    nothing = agencies.create_agency(db_session, AgencyCreate(name="X", website="x.example", description="d", contacts=[ContactIn(full_name="Cy")]))
+    result = gen.preview(db_session, [personal.id, named.id, team.id, nothing.id], True)
+    assert result["to_process"] == 4
+    assert (result["emails_to_contact"], result["emails_to_general"], result["emails_without_address"]) == (1, 2, 1)
 
 
 @pytest.mark.asyncio
@@ -845,3 +905,31 @@ async def test_settings_api_partnership_models(async_client):
     assert [item["key"] for item in meta["partnership_models"]] == ["referral", "white_label", "rev_share"]
     bad = await async_client.put("/api/v1/partner-agencies/settings", json={"partnership_models": [{"key": "all", "name": "x", "description": "y"}]})
     assert bad.status_code == 422
+
+
+# ---------------------------------------------------------------- how we describe ourselves
+
+
+def test_prompt_introduces_us_as_a_web_development_studio():
+    user = _prompt()
+    assert 'only as "a web development studio"' in user and "never mention our size" in user
+
+
+def test_self_description_warning():
+    for text in ("We're a small team of developers.", "I'm a solo developer", "Our team builds sites",
+                 "We are a one-person studio", "Pomvix is a web development team"):
+        assert "self_description" in check_message(channel="linkedin_dm", step="initial", subject=None, body=text)[2], text
+    for text in ("We're a web development studio.", "Happy to help your team with builds."):
+        assert "self_description" not in check_message(channel="linkedin_dm", step="initial", subject=None, body=text)[2], text
+    assert not is_blocking(["self_description"])
+
+
+def test_initial_email_rules_ask_for_an_observation_not_a_retold_project():
+    from app.services.partner_prompt import DEFAULT_CHANNEL_RULES, DEFAULT_GENERAL_RULES
+
+    rules = DEFAULT_CHANNEL_RULES["email_initial"]
+    assert "what is strong in a specific project and why" in rules
+    assert "Do not retell the agency its own client or project" in rules
+    assert "only facts about projects" in rules and "low_personalization to true" in rules
+    assert "fits every format you mentioned" in rules
+    assert '"Hi there"' in DEFAULT_GENERAL_RULES

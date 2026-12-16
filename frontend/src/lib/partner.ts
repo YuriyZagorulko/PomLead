@@ -55,6 +55,8 @@ export type OutreachMessage = {
   offer_emphasis: string | null;
   generation_cost_usd: number | null;
   sender_mailbox: string | null;
+  recipient_email?: string | null;
+  recipient_is_general?: boolean;
   scheduled_at: string | null;
   sent_at: string | null;
   error: string | null;

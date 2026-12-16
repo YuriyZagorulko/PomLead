@@ -157,7 +157,7 @@ async def provider_models(session: AsyncSession = Depends(get_db)) -> list[Provi
 
 @router.post("/generation/preview")
 async def generation_preview(body: GeneratePreviewIn, session: AsyncSession = Depends(get_db)) -> dict:
-    return await session.run_sync(lambda sync: gen.preview(sync, body.agency_ids, body.skip_without_description))
+    return await session.run_sync(lambda sync: gen.preview(sync, body.agency_ids, body.skip_without_description, body.contacts))
 
 
 def _queue(sync, job: PartnerGenerationJob) -> dict:

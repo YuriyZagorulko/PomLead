@@ -86,17 +86,33 @@ export const ACTIVITY_LABELS: Record<string, string> = {
   partnership_change: "Partnership interest",
 };
 
-export const DEFAULT_RESTRICTED_EMAIL_COUNTRIES = ["DE", "AT", "CH", "NL", "IT"];
+export const DEFAULT_RESTRICTED_EMAIL_COUNTRIES: string[] = [];
+
+export type EmailRecipient = { address: string | null; general: boolean };
+
+/** Where an email to this contact goes: its own address, else the agency's general address. */
+export function emailRecipient(generalEmail: string | null | undefined, contact: { email: string | null } | null): EmailRecipient {
+  if (contact?.email) return { address: contact.email, general: false };
+  return generalEmail ? { address: generalEmail, general: true } : { address: null, general: false };
+}
+
+/** The contact an initial email is written for: the primary usable contact, else the first usable one. */
+export function emailContact<T extends { is_primary: boolean; do_not_contact: boolean }>(contacts: T[]): T | null {
+  const usable = contacts.filter((contact) => !contact.do_not_contact);
+  return usable.find((contact) => contact.is_primary) ?? usable[0] ?? null;
+}
+
+export function recipientLabel(recipient: EmailRecipient): string {
+  if (!recipient.address) return "no email address";
+  return recipient.general ? `${recipient.address} (general address)` : recipient.address;
+}
+
+export const DESCRIPTION_HINT =
+  "Записывайте не только факты, но и что вам понравилось в их работе — это пойдёт в первую строку письма.";
 
 export function isRestrictedCountry(country: string, restricted: string[]): boolean {
   const code = country.trim().toUpperCase();
   return code.length === 2 && restricted.map((item) => item.toUpperCase()).includes(code);
-}
-
-/** Warning shown when email outreach is allowed for a restricted country. */
-export function emailOverrideWarning(country: string, allowed: boolean, restricted: string[]): string | null {
-  if (!allowed || !isRestrictedCountry(country, restricted)) return null;
-  return `Cold email without prior consent is legally risky in ${country.trim().toUpperCase()}. Email outreach is off by default for this country.`;
 }
 
 // ------------------------------------------------------------------ form
@@ -371,6 +387,7 @@ export const WARNING_LABELS: Record<string, string> = {
   opt_out_added: "Opt-out line was missing and has been added",
   subject_length: "Subject should be 2–5 words",
   links_in_note: "LinkedIn note should not contain links",
+  self_description: "Describes us as small, solo or a team; we are “a web development studio”",
 };
 
 export const BLOCKING_WARNINGS = ["note_too_long", "missing_subject", "empty_body"];

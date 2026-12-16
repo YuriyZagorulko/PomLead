@@ -29,7 +29,9 @@ DEFAULT_OFFER: dict[str, str] = {
 }
 
 DEFAULT_GENERAL_RULES = """\
-- Write in English. Address the contact by first name when a name is given.
+- Write in English.
+- Greeting: "Hi <first name>" when the contact has a name, also when the email goes to the agency's general inbox; "Hi there" when there is no named contact.
+- Introduce us only as "a web development studio". Never call us small, solo, one-person or a team, and never mention our size.
 - Use only facts from the agency data below. Never invent projects, clients, posts or numbers.
 - If the description has few concrete details, write more neutrally and set low_personalization to true.
 - personalization_note: one sentence saying which detail you used (or why there was none).
@@ -38,9 +40,10 @@ DEFAULT_GENERAL_RULES = """\
 DEFAULT_CHANNEL_RULES: dict[str, str] = {
     "email_initial": f"""\
 - 50–125 words, plain text.
-- First line: one specific detail from the description (a project, post or launch), not generic praise.
+- First line: a concrete observation about their work — what is strong in a specific project and why. Do not retell the agency its own client or project (not "I saw your rebrand for X, a local coffee roaster"): they know their work. No generic praise.
+- Take the observation from the description. If it gives only facts about projects and no view of what is strong, do not invent one: write a neutral first line and set low_personalization to true.
 - Then: who we are and how we can work with the agency — the formats from the partnership section, in its order.
-- End with one simple yes/no question, e.g. "Do you ever outsource development when you have more projects than hands?". Do not ask for a call.
+- End with one simple yes/no question that fits every format you mentioned, not just one of them, e.g. "Would any of this be useful for your projects?". Do not ask for a call.
 - At most one link, no attachments.
 - The last line must be exactly: {OPT_OUT_LINE}
 - subject: 2–5 words, no clickbait.""",
@@ -104,7 +107,15 @@ WARNING_LABELS = {
     "opt_out_added": "Opt-out line was missing and has been added",
     "subject_length": "Subject should be 2–5 words",
     "links_in_note": "LinkedIn note should not contain links",
+    "self_description": "Describes us as small, solo or a team; we are “a web development studio”",
 }
+
+# How we must not describe ourselves (non-blocking warning).
+_SELF_DESCRIPTION_RE = re.compile(
+    r"\b(solo|one[- ]person|one[- ]man|small (?:web |dev |development )?(?:studio|team|agency|shop|company)|"
+    r"(?:our|my) (?:small )?team|we(?:'re| are) a (?:small )?team|(?:web |dev |development |engineering )team)\b",
+    re.IGNORECASE,
+)
 
 
 def rules_key(channel: str, step: str) -> str:
@@ -164,10 +175,16 @@ def agency_facts(agency) -> dict[str, Any]:
     }
 
 
-def contact_facts(contact) -> dict[str, Any]:
+def contact_facts(contact, to_general_inbox: bool = False) -> dict[str, Any]:
     if contact is None:
-        return {"name": None, "role": None, "note": "No named contact; address the team neutrally."}
-    return {"name": contact.full_name, "role": contact.role}
+        return {"name": None, "role": None, "note": 'No named contact: greet with "Hi there".'}
+    facts: dict[str, Any] = {"name": contact.full_name, "role": contact.role}
+    if to_general_inbox:
+        facts["note"] = (
+            "This email goes to the agency's general inbox because we have no personal address. "
+            "Still greet this person by first name."
+        )
+    return facts
 
 
 def build_prompt(
@@ -181,6 +198,7 @@ def build_prompt(
     variants: int,
     offer_mode: str = "auto",
     previous_lead: str | None = None,
+    to_general_inbox: bool = False,
 ) -> tuple[str, str]:
     """Return (system, user) prompts.
 
@@ -201,7 +219,7 @@ def build_prompt(
             config, mode=offer_mode, agency=agency, channel=channel, step=step, previous_lead=previous_lead
         ),
         "agency": _block(agency_facts(agency)),
-        "contact": _block(contact_facts(contact)),
+        "contact": _block(contact_facts(contact, to_general_inbox)),
         "previous_messages": _block(previous_messages) if previous_messages else "None.",
     }
     user = re.sub(r"\{\{\s*(\w+)\s*\}\}", lambda m: values.get(m.group(1), m.group(0)), template)
@@ -245,6 +263,8 @@ def check_message(
         if step == "initial" and body and opt_out_line and _normalize(opt_out_line) not in _normalize(body):
             body = f"{body}\n\n{opt_out_line}"
             warnings.append("opt_out_added")
+    if _SELF_DESCRIPTION_RE.search(body):
+        warnings.append("self_description")
     links = count_links(body)
     if channel == "linkedin_note":
         if len(body) > LINKEDIN_NOTE_LIMIT:

@@ -11,7 +11,7 @@ PomLead is a self-hosted B2B lead-gen CRM. Keep it isolated from **Gadgeto** and
 | PostgreSQL| 5437      |
 | Redis     | 6387      |
 
-Docker project: `pomlead`. Do not commit or push unless the user asks.
+Docker project: `pomlead`. Git rules: see the section below.
 
 ## Database and schema (mandatory)
 
@@ -43,3 +43,16 @@ Migration integration tests use PostgreSQL (`pomlead_migration_test` on port **5
 ## Frontend
 
 Client API: `NEXT_PUBLIC_API_URL`. Server Components in Docker: `API_INTERNAL_URL` → `http://pomlead-backend:8000`.
+
+## Git — обязательные правила
+
+- Работаем только в ветке `main`.
+- Новые ветки не создавать без явного разрешения пользователя. Если считаешь, что ветка нужна, — спроси и объясни зачем.
+- `git commit` — только с явного разрешения пользователя. В конце задачи оставляй изменения незакоммиченными: покажи `git status` и `git diff --stat` и предложи текст коммита.
+- `git push` — только с явного разрешения пользователя.
+- Без разрешения не выполнять операции, которые меняют историю или могут потерять изменения: merge, rebase, `reset --hard`, cherry-pick, `stash drop`, удаление веток, force push.
+- Разрешение действует только на то конкретное действие, о котором сказал пользователь, а не на будущее.
+
+## Partner Agencies
+
+При работе над Partner Agencies сначала прочитай скилл partner-agencies (`.claude/skills/partner-agencies/SKILL.md`).

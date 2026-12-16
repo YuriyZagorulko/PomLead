@@ -519,7 +519,22 @@ def contact_out(contact: AgencyContact) -> ContactOut:
     )
 
 
+def email_recipient(agency: PartnerAgency | None, contact: AgencyContact | None) -> tuple[str | None, bool]:
+    """Where an email to this contact goes: (address, is_general_inbox).
+
+    The contact's own address wins; without one the email goes to the agency's general
+    address (still greeting the contact by name). (None, False) means there is no address.
+    """
+    if contact is not None and contact.email:
+        return contact.email, False
+    general = agency.general_email if agency is not None else None
+    return (general, True) if general else (None, False)
+
+
 def message_out(message: OutreachMessage, names: dict[int, str]) -> MessageOut:
+    recipient, is_general = (
+        email_recipient(message.agency, message.contact) if message.channel == "email" else (None, False)
+    )
     return MessageOut(
         id=message.id,
         agency_id=message.agency_id,
@@ -539,6 +554,8 @@ def message_out(message: OutreachMessage, names: dict[int, str]) -> MessageOut:
         offer_emphasis=message.offer_emphasis,
         generation_cost_usd=float(message.generation_cost_usd) if message.generation_cost_usd is not None else None,
         sender_mailbox=message.sender_mailbox,
+        recipient_email=recipient,
+        recipient_is_general=is_general,
         scheduled_at=message.scheduled_at,
         sent_at=message.sent_at,
         error=message.error,

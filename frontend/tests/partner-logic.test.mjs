@@ -36,10 +36,10 @@ test("manual timezone and email choice survive a country change", () => {
   assert.equal(form.email_outreach_allowed, true);
 });
 
-test("override warning only for allowed email in a restricted country", () => {
-  assert.match(logic.emailOverrideWarning("de", true, RESTRICTED), /legally risky in DE/);
-  assert.equal(logic.emailOverrideWarning("DE", false, RESTRICTED), null);
-  assert.equal(logic.emailOverrideWarning("US", true, RESTRICTED), null);
+test("restricted countries are empty by default and no country warning exists", () => {
+  assert.deepEqual(logic.DEFAULT_RESTRICTED_EMAIL_COUNTRIES, []);
+  assert.equal(logic.emailOverrideWarning, undefined);
+  assert.equal(logic.isRestrictedCountry("DE", logic.DEFAULT_RESTRICTED_EMAIL_COUNTRIES), false);
 });
 
 test("payload requires name and website and validates emails", () => {
@@ -169,4 +169,27 @@ test("partnership terms placeholders and validation", () => {
   assert.match(logic.partnershipModelsError([{ ...model, key: "all", params: { percent: 1, months: 1 } }]), /reserved/);
   assert.deepEqual(logic.moveItem([1, 2, 3], 2, -1), [1, 3, 2]);
   assert.equal(logic.defaultGenerateForm().offer, "auto");
+});
+
+test("email goes to the contact's address, else to the agency's general address", () => {
+  assert.deepEqual(logic.emailRecipient("info@a.example", { email: "ann@a.example" }), { address: "ann@a.example", general: false });
+  assert.deepEqual(logic.emailRecipient("info@a.example", { email: null }), { address: "info@a.example", general: true });
+  assert.deepEqual(logic.emailRecipient("info@a.example", null), { address: "info@a.example", general: true });
+  assert.deepEqual(logic.emailRecipient(null, { email: null }), { address: null, general: false });
+  assert.equal(logic.recipientLabel({ address: "info@a.example", general: true }), "info@a.example (general address)");
+  assert.equal(logic.recipientLabel({ address: null, general: false }), "no email address");
+});
+
+test("the email contact is the primary usable contact", () => {
+  const ann = { full_name: "Ann", is_primary: false, do_not_contact: false };
+  const bob = { full_name: "Bob", is_primary: true, do_not_contact: false };
+  const cy = { full_name: "Cy", is_primary: true, do_not_contact: true };
+  assert.equal(logic.emailContact([ann, bob]), bob);
+  assert.equal(logic.emailContact([cy, ann]), ann);
+  assert.equal(logic.emailContact([cy]), null);
+  assert.equal(logic.emailContact([]), null);
+});
+
+test("the description hint asks for what was liked, not only facts", () => {
+  assert.match(logic.DESCRIPTION_HINT, /что вам понравилось в их работе/);
 });

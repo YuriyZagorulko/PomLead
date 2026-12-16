@@ -20,8 +20,11 @@ import {
   STEP_LABELS,
   agencyPayload,
   formFromDetail,
+  emailContact,
+  emailRecipient,
   formatDate,
   isDue,
+  recipientLabel,
 } from "@/lib/partner-logic";
 
 const CHANNEL_ORDER = ["email", "linkedin_note", "linkedin_dm"];
@@ -165,11 +168,7 @@ export default function PartnerAgencyPage() {
         </div>
       </div>
       <Banners error={error} success={success} />
-      {!agency.email_outreach_allowed ? (
-        <div className="notice-banner">Email outreach is off for this agency{agency.email_restricted_country ? ` (${agency.country}: cold email without consent is legally risky)` : ""}.</div>
-      ) : agency.email_restricted_country ? (
-        <div className="notice-banner">Email outreach was enabled by hand for {agency.country}, where cold email without consent is legally risky.</div>
-      ) : null}
+      {!agency.email_outreach_allowed ? <div className="notice-banner">Email outreach is off for this agency.</div> : null}
 
       <div className="agency-layout">
         <div className="agency-main">
@@ -180,6 +179,11 @@ export default function PartnerAgencyPage() {
               <dt>Team size</dt><dd>{agency.size_range || "—"}</dd>
               <dt>Timezone</dt><dd>{agency.timezone || "—"}</dd>
               <dt>Source</dt><dd>{agency.source || "—"}</dd>
+              <dt>Email goes to</dt><dd>{(() => {
+                const contact = emailContact(agency.contacts);
+                const recipient = emailRecipient(agency.general_email, contact);
+                return `${recipientLabel(recipient)}${contact && recipient.address ? ` · greeting ${contact.full_name.split(" ")[0]}` : recipient.address ? " · “Hi there”" : ""}`;
+              })()}</dd>
               <dt>General email</dt><dd>{agency.general_email ? <span className="nowrap">{agency.general_email} <button type="button" className="btn secondary btn-xs" onClick={() => copy(agency.general_email!, "Email")}>Copy</button></span> : "—"}</dd>
               <dt>Clutch</dt><dd>{agency.clutch_url ? <a href={agency.clutch_url} target="_blank" rel="noopener noreferrer">Open</a> : "—"}</dd>
               <dt>LinkedIn page</dt><dd>{agency.linkedin_company_url ? <a href={agency.linkedin_company_url} target="_blank" rel="noopener noreferrer">Open</a> : "—"}</dd>
@@ -226,7 +230,11 @@ export default function PartnerAgencyPage() {
                         <span className="cell-sub">{EMAIL_STATUS_ICONS[contact.email_status]?.label}</span>
                         <button type="button" className="btn secondary btn-xs" onClick={() => copy(contact.email!, "Email")}>Copy email</button>
                       </>
-                    ) : <span className="cell-sub">No email</span>}
+                    ) : (
+                      <span className="cell-sub">
+                        {agency.general_email ? `No personal email: emails go to ${agency.general_email}` : "No email"}
+                      </span>
+                    )}
                     {contact.linkedin_url ? (
                       <a className="btn secondary btn-xs" href={contact.linkedin_url} target="_blank" rel="noopener noreferrer">Open LinkedIn</a>
                     ) : null}

@@ -30,12 +30,14 @@ def test_create_normalizes_website_and_defaults_timezone(db_session):
     assert agency.email_outreach_allowed is True
 
 
-def test_restricted_country_blocks_email_by_default(db_session):
+def test_no_country_is_restricted_by_default(db_session):
+    assert svc.get_config(db_session)["restricted_email_countries"] == []
     agency = _create(db_session, country="DE")
-    assert agency.email_outreach_allowed is False
+    assert agency.email_outreach_allowed is True
 
 
 def test_restricted_country_can_be_overridden_explicitly(db_session):
+    svc.update_config(db_session, {"restricted_email_countries": ["DE"]})
     agency = _create(db_session, country="DE", email_outreach_allowed=True)
     assert agency.email_outreach_allowed is True
 
@@ -47,6 +49,7 @@ def test_restricted_countries_come_from_settings(db_session):
 
 
 def test_country_change_recomputes_email_default_and_timezone(db_session):
+    svc.update_config(db_session, {"restricted_email_countries": ["NL"]})
     agency = _create(db_session, country="US")
     svc.update_agency(db_session, agency, AgencyUpdate(country="NL"))
     assert agency.email_outreach_allowed is False
@@ -172,7 +175,7 @@ def test_filters_and_search(db_session):
     now = datetime.now(timezone.utc)
     _create(db_session, name="Alpha", website="alpha.example", country="US", platforms=["Webflow"], priority="A",
             next_action_at=now - timedelta(days=1), contacts=[ContactIn(full_name="Zoe Quill", email="zoe@alpha.example")])
-    _create(db_session, name="Beta", website="beta.example", country="DE", platforms=["WordPress", "Shopify"], priority="B",
+    _create(db_session, name="Beta", website="beta.example", country="DE", platforms=["WordPress", "Shopify"], priority="B", email_outreach_allowed=False,
             next_action_at=now + timedelta(days=3))
     _create(db_session, name="Gamma", website="gamma.example", country="GB", stage="contacted")
 
@@ -259,8 +262,8 @@ async def test_api_create_detail_and_stage(async_client):
     )
     assert response.status_code == 201, response.text
     body = response.json()
-    assert body["email_outreach_allowed"] is False
-    assert body["email_restricted_country"] is True
+    assert body["email_outreach_allowed"] is True
+    assert body["email_restricted_country"] is False
     assert body["contacts"][0]["is_primary"] is True
 
     duplicate = await async_client.post("/api/v1/partner-agencies", json={"name": "Again", "website": "www.acme.example"})
@@ -274,7 +277,7 @@ async def test_api_create_detail_and_stage(async_client):
     assert listing.json()["total"] == 1
 
     meta = await async_client.get("/api/v1/partner-agencies/meta")
-    assert "IT" in meta.json()["restricted_email_countries"]
+    assert meta.json()["restricted_email_countries"] == []
 
     deleted = await async_client.post("/api/v1/partner-agencies/bulk/delete", json={"ids": [body["id"]]})
     assert deleted.json() == {"deleted": 1}

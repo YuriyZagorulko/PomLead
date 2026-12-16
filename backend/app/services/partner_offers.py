@@ -246,7 +246,8 @@ def partnership_block(
                 "Mention every format above in one or two short sentences in total, the lead format first. "
                 f'Example: "We can build under your brand, or — if you\'d rather not manage dev — you simply '
                 f'introduce the client and {reward}." '
-                'The closing question may offer the choice, e.g. "Would either of these be useful for you?"'
+                'The closing question must fit every format, not only the lead one, '
+                'e.g. "Would either of these be useful for you?" — not a question about outsourcing development only.'
             )
         else:
             parts.append("Describe this format in one short sentence.")

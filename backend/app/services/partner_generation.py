@@ -198,17 +198,33 @@ def _skip_reason(agency: PartnerAgency, params: GenerationParams) -> str | None:
     return None
 
 
-def preview(session: Session, agency_ids: list[int], skip_without_description: bool) -> dict:
+def preview(session: Session, agency_ids: list[int], skip_without_description: bool, contacts: str = "primary") -> dict:
+    """What a job would do with this selection, including where the initial emails would go."""
     rows = session.scalars(select(PartnerAgency).where(PartnerAgency.id.in_(agency_ids))).all()
-    params = GenerationParams(channels=["email"], steps=["initial"], skip_without_description=skip_without_description)
+    params = GenerationParams(
+        channels=["email"], steps=["initial"], contacts=contacts, skip_without_description=skip_without_description
+    )
     without_description = sum(1 for row in rows if not (row.description or "").strip())
     blocked = sum(1 for row in rows if row.stage in NO_GENERATION_STAGES)
-    to_process = sum(1 for row in rows if _skip_reason(row, params) is None)
+    processed = [row for row in rows if _skip_reason(row, params) is None]
+    to_contact = to_general = no_address = 0
+    for row in processed:
+        for contact in _contacts_for(row, params.contacts):
+            address, is_general = agencies.email_recipient(row, contact)
+            if address is None:
+                no_address += 1
+            elif is_general:
+                to_general += 1
+            else:
+                to_contact += 1
     return {
         "total": len(rows),
         "without_description": without_description,
         "blocked_stage": blocked,
-        "to_process": to_process,
+        "to_process": len(processed),
+        "emails_to_contact": to_contact,
+        "emails_to_general": to_general,
+        "emails_without_address": no_address,
     }
 
 
@@ -390,11 +406,9 @@ def _units(agency: PartnerAgency, params: GenerationParams) -> tuple[list[tuple]
         return [], ["every contact is marked do-not-contact"]
     for contact in contacts:
         for channel in params.channels:
-            if channel == "email" and contact is not None and not contact.email:
-                notes.append(f"email skipped for {contact.full_name}: no email address")
-                continue
-            if channel == "email" and contact is None and not agency.general_email:
-                notes.append("email skipped: no contact email or general email")
+            if channel == "email" and agencies.email_recipient(agency, contact)[0] is None:
+                who = f" for {contact.full_name}" if contact is not None else ""
+                notes.append(f"email skipped{who}: no contact email or general email")
                 continue
             if channel != "email" and contact is None:
                 notes.append(f"{channel} skipped: needs a named contact")
@@ -444,10 +458,12 @@ def generate_for_agency(
             (item["offer_emphasis"] for item in history if item["channel"] == "email" and item["step"] == "initial" and item.get("offer_emphasis")),
             None,
         )
+        to_general = channel == "email" and agencies.email_recipient(agency, contact)[1]
         system, user = build_prompt(
             config,
             agency=agency,
             contact=contact,
+            to_general_inbox=to_general,
             channel=channel,
             step=step,
             previous_messages=history,

@@ -305,6 +305,9 @@ class MessageOut(BaseModel):
     offer_emphasis: str | None
     generation_cost_usd: float | None
     sender_mailbox: str | None
+    # Email only: the address the message goes to; is_general when it is the agency's general inbox.
+    recipient_email: str | None = None
+    recipient_is_general: bool = False
     scheduled_at: datetime | None
     sent_at: datetime | None
     error: str | None
@@ -517,6 +520,7 @@ class ImportResult(BaseModel):
 class GeneratePreviewIn(BaseModel):
     agency_ids: list[int] = Field(min_length=1, max_length=5000)
     skip_without_description: bool = True
+    contacts: Literal["primary", "all"] = "primary"
 
 
 class GenerateIn(GeneratePreviewIn):

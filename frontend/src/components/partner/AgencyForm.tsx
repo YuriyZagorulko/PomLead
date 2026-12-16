@@ -13,9 +13,9 @@ import {
   SIZE_RANGES,
   SOURCES,
   STAGES,
-  emailOverrideWarning,
   emptyContact,
   withCountry,
+  DESCRIPTION_HINT,
 } from "@/lib/partner-logic";
 import { PartnerMeta } from "@/lib/partner";
 
@@ -37,7 +37,6 @@ export function AgencyForm({
   const restricted = meta?.restricted_email_countries || [];
   const timezones = meta?.country_timezones || {};
   const set = <K extends keyof AgencyFormState>(key: K, value: AgencyFormState[K]) => onChange({ ...form, [key]: value });
-  const warning = emailOverrideWarning(form.country, form.email_outreach_allowed, restricted);
 
   function setContact(index: number, patch: Partial<ContactForm>) {
     let contacts = form.contacts.map((contact, i) => (i === index ? { ...contact, ...patch } : contact));
@@ -148,7 +147,6 @@ export function AgencyForm({
         />
         Email outreach allowed
       </label>
-      {warning ? <div className="notice-banner">{warning}</div> : null}
 
       <Field label="Services" hint="What the agency does">
         <textarea className="input-control" rows={2} value={form.services} onChange={(e) => set("services", e.target.value)} />
@@ -159,6 +157,7 @@ export function AgencyForm({
       <div className="form-field">
         Description (markdown)
         <span className="field-hint">Projects, clients, posts, launches. Messages are generated from this, so be specific.</span>
+        <span className="field-hint">{DESCRIPTION_HINT}</span>
         <MarkdownEditor value={form.description} onChange={(value) => set("description", value)} rows={14} />
       </div>
 

@@ -19,7 +19,15 @@ import {
   missingModelError,
 } from "@/lib/partner-logic";
 
-type Preview = { total: number; without_description: number; blocked_stage: number; to_process: number };
+type Preview = {
+  total: number;
+  without_description: number;
+  blocked_stage: number;
+  to_process: number;
+  emails_to_contact?: number;
+  emails_to_general?: number;
+  emails_without_address?: number;
+};
 
 const CHANNELS = ["email", "linkedin_note", "linkedin_dm"];
 const OFFER_HINTS: Record<string, string> = {
@@ -28,6 +36,17 @@ const OFFER_HINTS: Record<string, string> = {
 };
 const MODEL_SOURCE_LABELS: Record<string, string> = { dialog: "chosen here", settings: "settings", configuration: "agent config" };
 const STEPS = ["initial", "follow_up_1", "follow_up_2"];
+
+function emailPreviewText(preview: Preview): string {
+  const parts: string[] = [];
+  if (preview.emails_to_general) {
+    parts.push(` ${preview.emails_to_general} ${preview.emails_to_general === 1 ? "email goes" : "emails go"} to the agency's general address (greeting the contact by name, or “Hi there”).`);
+  }
+  if (preview.emails_without_address) {
+    parts.push(` ${preview.emails_without_address} without any email address: no email for them.`);
+  }
+  return parts.join("");
+}
 
 export function JobProgress({ job }: { job: GenerationJob }) {
   const finished = jobFinished(job);
@@ -116,11 +135,11 @@ export function GenerateModal({
   useEffect(() => {
     apiFetch<Preview>(`${PARTNER_API}/generation/preview`, {
       method: "POST",
-      body: JSON.stringify({ agency_ids: agencyIds, skip_without_description: form.skip_without_description }),
+      body: JSON.stringify({ agency_ids: agencyIds, skip_without_description: form.skip_without_description, contacts: form.contacts }),
     })
       .then(setPreview)
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not check the selection"));
-  }, [agencyIds, form.skip_without_description]);
+  }, [agencyIds, form.skip_without_description, form.contacts]);
 
   function toggle(list: string[], value: string, on: boolean): string[] {
     return on ? [...list, value] : list.filter((item) => item !== value);
@@ -276,6 +295,7 @@ export function GenerateModal({
                   : ""}
               {preview.blocked_stage ? ` ${preview.blocked_stage} skipped: stage is “not interested” or “do not contact”.` : ""}
               {calls ? ` About ${calls} agent ${calls === 1 ? "call" : "calls"}.` : ""}
+              {form.channels.includes("email") ? emailPreviewText(preview) : ""}
             </div>
           ) : null}
           <div className="form-actions">
