@@ -27,6 +27,7 @@ from app.core.partner_enums import (
     USER_TIMEZONE,
 )
 from app.models.partner_agencies import AgencyActivity, AgencyContact, OutreachMessage, PartnerAgency, PartnerSettings
+from app.services.partner_offers import PARTNERSHIP_UNKNOWN, configured_models, model_keys
 from app.schemas.partner_agencies import (
     ActivityOut,
     AgencyCreate,
@@ -54,6 +55,8 @@ SETTINGS_DEFAULTS: dict = {
     # {"claude_code": {"email_initial": "sonnet", ...}, "cursor": {...}}; a missing slot falls back
     # to the AI Agents configuration's model.
     "default_models": {},
+    # Empty list = the built-in formats (white_label, referral); see partner_offers.
+    "partnership_models": [],
 }
 
 
@@ -266,9 +269,12 @@ def create_agency(session: Session, payload: AgencyCreate) -> PartnerAgency:
     data["platforms"] = data.get("platforms") or []
     data["tags"] = data.get("tags") or []
     data["stage"] = data.get("stage") or "new"
+    data["partnership_interest"] = _check_interest(session, data.get("partnership_interest") or [], [])
     agency = PartnerAgency(domain=domain, **data)
     session.add(agency)
     session.flush()
+    if agency.partnership_interest:
+        _log_interest(session, agency, [], agency.partnership_interest)
     if payload.contacts:
         _sync_contacts(session, agency, payload.contacts)
     if agency.stage != "new":
@@ -293,9 +299,14 @@ def update_agency(session: Session, agency: PartnerAgency, payload: AgencyUpdate
     if data.get("email_outreach_allowed") is None:
         data.pop("email_outreach_allowed", None)
     stage = data.pop("stage", None)
-    for key in ("platforms", "tags"):
+    for key in ("platforms", "tags", "partnership_interest"):
         if key in data and data[key] is None:
             data[key] = []
+    if "partnership_interest" in data:
+        before = list(agency.partnership_interest or [])
+        data["partnership_interest"] = _check_interest(session, data["partnership_interest"], before)
+        if set(data["partnership_interest"]) != set(before):
+            _log_interest(session, agency, before, data["partnership_interest"])
     for key, value in data.items():
         setattr(agency, key, value)
     if stage is not None:
@@ -304,6 +315,30 @@ def update_agency(session: Session, agency: PartnerAgency, payload: AgencyUpdate
         _sync_contacts(session, agency, payload.contacts)
     session.flush()
     return agency
+
+
+def _check_interest(session: Session, values: list[str], current: list[str]) -> list[str]:
+    """Known partnership model keys or "unknown"; keys the agency already has stay valid
+    even if the model was later removed from settings."""
+    allowed = set(model_keys(get_config(session))) | {PARTNERSHIP_UNKNOWN} | set(current)
+    unknown = [value for value in values if value not in allowed]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown partnership model: {', '.join(unknown)}")
+    if len(values) > 1 and PARTNERSHIP_UNKNOWN in values:
+        values = [value for value in values if value != PARTNERSHIP_UNKNOWN]  # a real answer replaces "unknown"
+    return list(dict.fromkeys(values))
+
+
+def _log_interest(session: Session, agency: PartnerAgency, before: list[str], after: list[str]) -> None:
+    names = {item["key"]: item["name"] for item in configured_models(get_config(session))}
+    label = lambda keys: ", ".join(names.get(key, key) for key in keys) or "none"  # noqa: E731
+    add_activity(
+        session,
+        agency,
+        "partnership_change",
+        f"Partnership interest: {label(before)} → {label(after)}",
+        payload={"from": before, "to": after},
+    )
 
 
 def delete_agencies(session: Session, ids: list[int]) -> int:
@@ -352,6 +387,7 @@ class AgencyFilters:
     stage: list[str] | None = None
     country: list[str] | None = None
     platform: str | None = None
+    partnership: str | None = None  # a model key, "unknown", or "none" for not set
     priority: str | None = None
     action_due: bool = False
     email_blocked: bool = False
@@ -382,6 +418,10 @@ def agency_query(filters: AgencyFilters, now: datetime | None = None) -> Select:
     if filters.platform:
         # JSON list stored as text: match the quoted value.
         stmt = stmt.where(cast(PartnerAgency.platforms, String).like(f'%"{filters.platform}"%'))
+    if filters.partnership == "none":
+        stmt = stmt.where(or_(PartnerAgency.partnership_interest.is_(None), cast(PartnerAgency.partnership_interest, String) == "[]"))
+    elif filters.partnership:
+        stmt = stmt.where(cast(PartnerAgency.partnership_interest, String).like(f'%"{filters.partnership}"%'))
     if filters.priority:
         stmt = stmt.where(PartnerAgency.priority == filters.priority)
     if filters.action_due:
@@ -447,6 +487,7 @@ def list_items(session: Session, agencies: list[PartnerAgency]) -> list[AgencyLi
                 last_contacted_at=agency.last_contacted_at,
                 next_action_at=agency.next_action_at,
                 tags=list(agency.tags or []),
+                partnership_interest=list(agency.partnership_interest or []),
                 primary_contact=_contact_brief(primary),
                 contacts_count=len(rows),
                 drafts_count=counts.get((agency.id, "draft"), 0),
@@ -495,6 +536,7 @@ def message_out(message: OutreachMessage, names: dict[int, str]) -> MessageOut:
         warnings=list(message.warnings or []),
         agent_provider=message.agent_provider,
         agent_model=message.agent_model,
+        offer_emphasis=message.offer_emphasis,
         generation_cost_usd=float(message.generation_cost_usd) if message.generation_cost_usd is not None else None,
         sender_mailbox=message.sender_mailbox,
         scheduled_at=message.scheduled_at,
@@ -562,6 +604,8 @@ def detail(session: Session, agency_id: int) -> AgencyDetail:
         last_contacted_at=agency.last_contacted_at,
         next_action_at=agency.next_action_at,
         tags=list(agency.tags or []),
+        partnership_interest=list(agency.partnership_interest or []),
+        partnership_notes=agency.partnership_notes,
         created_at=agency.created_at,
         updated_at=agency.updated_at,
         contacts=[contact_out(contact) for contact in agency.contacts],
@@ -581,6 +625,10 @@ def meta(session: Session) -> dict:
         "email_statuses": list(EMAIL_STATUSES),
         "country_timezones": dict(COUNTRY_TIMEZONES),
         "restricted_email_countries": sorted(restricted_countries(session)),
+        "partnership_models": [
+            {"key": item["key"], "name": item["name"], "enabled": bool(item.get("enabled"))}
+            for item in configured_models(get_config(session))
+        ],
     }
 
 
@@ -605,6 +653,8 @@ CSV_COLUMNS = [
     "fit_notes",
     "description",
     "tags",
+    "partnership_interest",
+    "partnership_notes",
     "last_contacted_at",
     "next_action_at",
     "contact_name",
@@ -648,6 +698,8 @@ def export_csv(session: Session, filters: AgencyFilters) -> str:
             agency.fit_notes,
             agency.description,
             ";".join(agency.tags or []),
+            ";".join(agency.partnership_interest or []),
+            agency.partnership_notes,
             agency.last_contacted_at.isoformat() if agency.last_contacted_at else "",
             agency.next_action_at.isoformat() if agency.next_action_at else "",
         ]
@@ -681,6 +733,7 @@ def import_csv(session: Session, raw: bytes) -> dict:
     reader = csv.DictReader(io.StringIO(text))
     created = updated = skipped = 0
     errors: list[dict] = []
+    interest_keys = set(model_keys(get_config(session))) | {PARTNERSHIP_UNKNOWN}
     for index, row in enumerate(reader, start=2):
         row = {(key or "").strip().lower(): (value or "").strip() for key, value in row.items()}
         try:
@@ -722,6 +775,10 @@ def import_csv(session: Session, raw: bytes) -> dict:
                         fit_notes=row.get("fit_notes") or None,
                         description=row.get("description") or None,
                         tags=_split(row.get("tags")),
+                        partnership_interest=[
+                            key for key in _split(row.get("partnership_interest")) if key in interest_keys
+                        ],
+                        partnership_notes=row.get("partnership_notes") or None,
                         contacts=[contact] if contact else [],
                     )
                     create_agency(session, payload)

@@ -29,6 +29,7 @@ from app.core.secrets import decrypt_secrets
 from app.models.ai import AIProviderConfiguration, AIProviderSetting
 from app.models.partner_agencies import AgencyContact, OutreachMessage, PartnerAgency, PartnerGenerationJob
 from app.services import partner_agencies as agencies
+from app.services.partner_offers import check_offer_mode, emphasis_keys, forced_lead
 from app.services.partner_prompt import OPT_OUT_LINE, build_prompt, check_message, is_blocking, message_schema
 
 log = logging.getLogger(__name__)
@@ -166,6 +167,7 @@ class GenerationParams:
     skip_without_description: bool = True
     regenerate_message_id: int | None = None
     model: str | None = None  # overrides the per channel+step defaults for the whole job
+    offer: str = "auto"  # "auto", "all" or a partnership model key
 
     def to_dict(self) -> dict:
         return {
@@ -176,6 +178,7 @@ class GenerationParams:
             "skip_without_description": self.skip_without_description,
             "regenerate_message_id": self.regenerate_message_id,
             "model": self.model,
+            "offer": self.offer,
         }
 
 
@@ -220,6 +223,10 @@ def create_job(session: Session, agency_ids: list[int], params: GenerationParams
         raise HTTPException(status_code=422, detail="contacts must be 'primary' or 'all'")
     agent = resolve_agent(session, provider)  # fail fast when the provider is not configured
     _check_job_models(session, agent, params)
+    try:
+        params.offer = check_offer_mode(generation_config(session), params.offer)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     ids = list(dict.fromkeys(agency_ids))
     rows = {row.id: row for row in session.scalars(select(PartnerAgency).where(PartnerAgency.id.in_(ids))).all()}
     items = []
@@ -370,6 +377,7 @@ def _history(session: Session, agency_id: int, contact_id: int | None, channel: 
                 "subject": row.subject,
                 "body": row.body,
                 "sent_at": row.sent_at.isoformat() if row.sent_at else None,
+                "offer_emphasis": row.offer_emphasis,
             }
         )
     return history[-8:]
@@ -428,12 +436,32 @@ def generate_for_agency(
             outcome.errors.append(f"{channel}/{step} for {who}: {exc.message}")
             continue
         history = _history(session, agency.id, contact.id if contact else None, channel, target.id if target else None)
-        system, user = build_prompt(
-            config, agency=agency, contact=contact, channel=channel, step=step, previous_messages=history, variants=params.variants
+        try:
+            offer_mode = check_offer_mode(config, params.offer)
+        except ValueError:
+            offer_mode = "auto"  # the format was disabled after the job started
+        previous_lead = next(
+            (item["offer_emphasis"] for item in history if item["channel"] == "email" and item["step"] == "initial" and item.get("offer_emphasis")),
+            None,
         )
+        system, user = build_prompt(
+            config,
+            agency=agency,
+            contact=contact,
+            channel=channel,
+            step=step,
+            previous_messages=history,
+            variants=params.variants,
+            offer_mode=offer_mode,
+            previous_lead=previous_lead,
+        )
+        offer_keys = emphasis_keys(config, offer_mode, channel)
+        default_lead = forced_lead(config, offer_mode, agency) if offer_keys else None
         result = agent.provider.generate(
             user,
-            GenerateOptions(system=system, json_schema=message_schema(channel), model=model, timeout_sec=agent.timeout_sec),
+            GenerateOptions(
+                system=system, json_schema=message_schema(channel, offer_keys), model=model, timeout_sec=agent.timeout_sec
+            ),
         )
         if result.cost_usd:
             outcome.cost += Decimal(str(result.cost_usd))
@@ -452,6 +480,7 @@ def generate_for_agency(
         variants = variants[: params.variants]
         if target is not None:
             _apply(target, variants[0], channel, step, agent.kind, model, result.cost_usd, opt_out)
+            target.offer_emphasis = _emphasis(variants[0], offer_keys, default_lead)
             target.status = "draft"
             target.error = None
             outcome.created += 1
@@ -470,6 +499,7 @@ def generate_for_agency(
                     warnings=[],
                 )
                 _apply(message, item, channel, step, agent.kind, model, share, opt_out)
+                message.offer_emphasis = _emphasis(item, offer_keys, default_lead)
                 session.add(message)
                 outcome.created += 1
         session.flush()  # later steps see these drafts as history
@@ -491,6 +521,12 @@ def _apply(
     message.agent_provider = provider
     message.agent_model = model
     message.generation_cost_usd = Decimal(str(cost)).quantize(Decimal("0.0001")) if cost else None
+
+
+def _emphasis(item: dict, keys: list[str], default: str | None) -> str | None:
+    """The lead format the agent reported, if it is one it was allowed to choose; else the planned lead."""
+    value = str(item.get("offer_emphasis") or "").strip()
+    return value if value in keys else default
 
 
 def _next_variant(session: Session, agency_id: int, contact_id: int | None, channel: str, step: str) -> int:

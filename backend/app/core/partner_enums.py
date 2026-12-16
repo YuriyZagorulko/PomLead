@@ -48,6 +48,7 @@ ACTIVITY_TYPES = (
     "linkedin_message_sent",
     "call_booked",
     "call_done",
+    "partnership_change",
 )
 
 # Activities a user may log by hand from the card, and the stage each one implies.

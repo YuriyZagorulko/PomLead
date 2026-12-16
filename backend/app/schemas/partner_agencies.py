@@ -122,6 +122,20 @@ class _AgencyFields(BaseModel):
     email_outreach_allowed: bool | None = None
     next_action_at: datetime | None = None
     tags: list[str] | None = None
+    # Keys of partnership models (checked against settings in the service) or "unknown".
+    partnership_interest: list[str] | None = Field(default=None, max_length=20)
+    partnership_notes: str | None = Field(default=None, max_length=10000)
+
+    @field_validator("partnership_interest")
+    @classmethod
+    def _interest(cls, value):
+        if value is None:
+            return None
+        out = [str(item).strip().lower() for item in value if str(item).strip()]
+        for item in out:
+            if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", item):
+                raise ValueError(f"Not a partnership model key: {item[:40]}")
+        return list(dict.fromkeys(out))
 
     @field_validator("name")
     @classmethod
@@ -205,7 +219,7 @@ class _AgencyFields(BaseModel):
             return None
         return list(dict.fromkeys(tag.strip() for tag in value if tag and tag.strip()))
 
-    @field_validator("city", "services", "description", "fit_notes")
+    @field_validator("city", "services", "description", "fit_notes", "partnership_notes")
     @classmethod
     def _text(cls, value):
         return _blank_to_none(value)
@@ -258,6 +272,7 @@ class AgencyListItem(BaseModel):
     last_contacted_at: datetime | None
     next_action_at: datetime | None
     tags: list[str]
+    partnership_interest: list[str]
     primary_contact: ContactBrief | None
     contacts_count: int
     drafts_count: int
@@ -287,6 +302,7 @@ class MessageOut(BaseModel):
     warnings: list[str]
     agent_provider: str | None
     agent_model: str | None
+    offer_emphasis: str | None
     generation_cost_usd: float | None
     sender_mailbox: str | None
     scheduled_at: datetime | None
@@ -331,6 +347,8 @@ class AgencyDetail(BaseModel):
     last_contacted_at: datetime | None
     next_action_at: datetime | None
     tags: list[str]
+    partnership_interest: list[str]
+    partnership_notes: str | None
     created_at: datetime
     updated_at: datetime
     contacts: list[ContactOut]
@@ -394,6 +412,16 @@ class PartnerSettingsIn(BaseModel):
     opt_out_line: str | None = Field(default=None, max_length=300)
     # provider -> channel+step slot -> model; an empty value clears the slot.
     default_models: dict[str, dict[str, str]] | None = None
+    partnership_models: list[dict] | None = Field(default=None, max_length=12)
+
+    @field_validator("partnership_models")
+    @classmethod
+    def _partnership_models(cls, value):
+        if value is None:
+            return None
+        from app.services.partner_offers import validate_models
+
+        return validate_models(value)
 
     @field_validator("default_models")
     @classmethod
@@ -458,6 +486,7 @@ class PartnerSettingsOut(BaseModel):
     channel_rules: dict[str, str]
     opt_out_line: str
     default_models: dict[str, dict[str, str]]
+    partnership_models: list[dict]
     defaults: dict
 
 
@@ -471,6 +500,8 @@ class PartnerMeta(BaseModel):
     email_statuses: list[str]
     country_timezones: dict[str, str]
     restricted_email_countries: list[str]
+    # [{key, name, enabled}] in settings order, for labels and pickers.
+    partnership_models: list[dict]
 
 
 class ImportResult(BaseModel):
@@ -496,6 +527,8 @@ class GenerateIn(GeneratePreviewIn):
     provider: Literal["cursor", "claude_code"] | None = None
     # Empty: per channel+step defaults from settings. Checked against the provider's allowed models.
     model: str | None = Field(default=None, max_length=128)
+    # "auto", "all" or the key of an enabled partnership model.
+    offer: str = Field(default="auto", max_length=32)
 
 
 class RegenerateIn(BaseModel):

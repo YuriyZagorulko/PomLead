@@ -6,7 +6,7 @@ import { MessageCard } from "@/components/partner/MessageCard";
 import { Banners, ConfirmDialog, Pager } from "@/components/crm/ui";
 import { apiFetch } from "@/lib/api";
 import { toQuery } from "@/lib/crm-logic";
-import { DraftPage, PARTNER_API } from "@/lib/partner";
+import { DraftPage, PARTNER_API, PartnerMeta } from "@/lib/partner";
 import { CHANNEL_LABELS, PROVIDER_LABELS, STEP_LABELS } from "@/lib/partner-logic";
 
 const STATUS_OPTIONS = [
@@ -23,6 +23,11 @@ export default function ReviewDraftsPage() {
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
   const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [meta, setMeta] = useState<PartnerMeta | null>(null);
+
+  useEffect(() => {
+    apiFetch<PartnerMeta>(`${PARTNER_API}/meta`).then(setMeta).catch(() => setMeta(null));
+  }, []);
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<DraftPage | null>(null);
@@ -173,6 +178,7 @@ export default function ReviewDraftsPage() {
             <MessageCard
               message={draft}
               agency={{ id: draft.agency_id, name: draft.agency_name }}
+              partnershipModels={meta?.partnership_models}
               selectable
               selected={selected.has(draft.id)}
               onSelect={(on) =>

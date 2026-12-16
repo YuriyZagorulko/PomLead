@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { PARTNER_API, PartnerSettings, ProviderModels } from "@/lib/partner";
-import { CLAUDE_MODELS, MODEL_SLOTS, MODEL_SLOT_LABELS, PROVIDER_LABELS } from "@/lib/partner-logic";
+import { PartnershipModelsEditor } from "@/components/partner/PartnershipModelsEditor";
+import { CLAUDE_MODELS, MODEL_SLOTS, MODEL_SLOT_LABELS, PROVIDER_LABELS, partnershipModelsError } from "@/lib/partner-logic";
 
 const OFFER_FIELDS: [string, string, string][] = [
   ["company_name", "Company name", "Pomvix"],
@@ -52,6 +53,11 @@ export default function PartnerOutreachSettingsPage() {
 
   async function save() {
     if (!settings) return;
+    const modelsProblem = partnershipModelsError(settings.partnership_models);
+    if (modelsProblem) {
+      setError(`Partnership models: ${modelsProblem}`);
+      return;
+    }
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -68,6 +74,7 @@ export default function PartnerOutreachSettingsPage() {
           channel_rules: settings.channel_rules,
           opt_out_line: settings.opt_out_line,
           default_models: settings.default_models,
+          partnership_models: settings.partnership_models,
         }),
       });
       apply(saved);
@@ -186,9 +193,28 @@ export default function PartnerOutreachSettingsPage() {
       </section>
 
       <section className="panel agency-section">
+        <h2>Partnership models</h2>
+        <p className="field-hint">
+          Formats of working together. Enabled formats go into the prompt in this order; with Offer “Auto” the agent picks the lead format
+          per agency. Percentages, durations and promises are taken only from the terms below.
+        </p>
+        {!/\{\{\s*partnership\s*\}\}/.test(settings.prompt_template) ? (
+          <div className="notice-banner">
+            Your prompt template has no {"{{partnership}}"} placeholder, so these formats are not sent to the agent. Add it to the template below.
+          </div>
+        ) : null}
+        <PartnershipModelsEditor models={settings.partnership_models} onChange={(models) => set("partnership_models", models)} />
+        <div>
+          <button type="button" className="btn secondary btn-sm" onClick={() => set("partnership_models", settings.defaults.partnership_models)}>
+            Reset to default formats
+          </button>
+        </div>
+      </section>
+
+      <section className="panel agency-section">
         <h2>Prompt</h2>
         <p className="field-hint">
-          Placeholders: {"{{general_rules}} {{channel_rules}} {{offer}} {{offer_company}} {{agency}} {{contact}} {{channel}} {{step}} {{previous_messages}} {{variants}}"}.
+          Placeholders: {"{{general_rules}} {{channel_rules}} {{offer}} {{offer_company}} {{partnership}} {{agency}} {{contact}} {{channel}} {{step}} {{previous_messages}} {{variants}}"}.
           The answer format (JSON with variants) is added automatically.
         </p>
         <PromptText label="Prompt template" value={settings.prompt_template} fallback={defaults.prompt_template} rows={18}

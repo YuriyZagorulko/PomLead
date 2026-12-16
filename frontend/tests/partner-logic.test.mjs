@@ -149,3 +149,24 @@ test("Claude Code needs a whitelisted model for every planned message", () => {
   assert.match(logic.generateFormError({ ...form, model: "fable" }), /haiku, sonnet or opus/);
   assert.equal(logic.generateFormError({ ...form, model: "opus" }), null);
 });
+
+test("partnership interest: unknown and real formats exclude each other", () => {
+  assert.deepEqual(logic.toggleInterest(["unknown"], "referral", true), ["referral"]);
+  assert.deepEqual(logic.toggleInterest(["referral"], "white_label", true), ["referral", "white_label"]);
+  assert.deepEqual(logic.toggleInterest(["referral", "white_label"], "unknown", true), ["unknown"]);
+  assert.deepEqual(logic.toggleInterest(["referral"], "referral", false), []);
+  assert.equal(logic.partnershipLabel("referral", [{ key: "referral", name: "Referral" }]), "Referral");
+  assert.equal(logic.partnershipLabel("gone", []), "gone");
+});
+
+test("partnership terms placeholders and validation", () => {
+  const terms = "- {{percent}}% for {{ months }} months";
+  assert.deepEqual(logic.termPlaceholders(terms), ["percent", "months"]);
+  assert.equal(logic.renderTerms(terms, { percent: 10, months: 12 }), "- 10% for 12 months");
+  const model = { key: "referral", name: "Referral", description: "d", terms, params: { percent: 10 } };
+  assert.match(logic.partnershipModelsError([model]), /months/);
+  assert.equal(logic.partnershipModelsError([{ ...model, params: { percent: 10, months: 12 } }]), null);
+  assert.match(logic.partnershipModelsError([{ ...model, key: "all", params: { percent: 1, months: 1 } }]), /reserved/);
+  assert.deepEqual(logic.moveItem([1, 2, 3], 2, -1), [1, 3, 2]);
+  assert.equal(logic.defaultGenerateForm().offer, "auto");
+});

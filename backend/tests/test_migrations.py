@@ -31,8 +31,8 @@ def test_migration_graph_single_head_and_linear_chain():
     assert len(report.roots) == 1
     assert len(report.heads) == 1
     assert report.roots[0] == "001_initial"
-    assert report.heads[0] == "024_partner_message_agent_model"
-    assert report.linear_chain[-1] == "024_partner_message_agent_model"
+    assert report.heads[0] == "025_partner_partnership_models"
+    assert report.linear_chain[-1] == "025_partner_partnership_models"
 
 
 def test_check_migrations_script_exits_zero():
@@ -53,7 +53,7 @@ def test_fresh_database_upgrades_to_head(clean_migration_db):
     cfg = _cfg(clean_migration_db)
     command.upgrade(cfg, "head")
     engine = create_engine(clean_migration_db)
-    assert current_alembic_revision(engine) == "024_partner_message_agent_model"
+    assert current_alembic_revision(engine) == "025_partner_partnership_models"
     diffs = compare_models_to_database(engine)
     assert diffs == [], f"Schema drift after upgrade: {diffs}"
     engine.dispose()
@@ -109,7 +109,7 @@ def test_full_downgrade_to_base_and_upgrade(clean_migration_db):
     engine.dispose()
     command.upgrade(cfg, "head")
     engine = create_engine(clean_migration_db)
-    assert current_alembic_revision(engine) == "024_partner_message_agent_model"
+    assert current_alembic_revision(engine) == "025_partner_partnership_models"
     diffs = compare_models_to_database(engine)
     assert diffs == []
     engine.dispose()

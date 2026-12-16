@@ -50,6 +50,8 @@ def validate(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
         is_bool = isinstance(value, bool)
         if not isinstance(value, allowed) or (is_bool and expected in ("integer", "number")):
             return [f"{path}: expected {expected}"]
+    if "enum" in schema and value not in schema["enum"]:
+        return [f"{path}: must be one of {', '.join(map(str, schema['enum']))}"]
     if expected == "object":
         for key in schema.get("required", []):
             if key not in value:

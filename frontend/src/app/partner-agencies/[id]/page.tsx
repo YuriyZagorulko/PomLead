@@ -8,6 +8,7 @@ import { AgencyForm } from "@/components/partner/AgencyForm";
 import { GenerateModal } from "@/components/partner/GenerateModal";
 import { MessageCard } from "@/components/partner/MessageCard";
 import { Markdown } from "@/components/partner/Markdown";
+import { PartnershipPanel } from "@/components/partner/PartnershipPanel";
 import { EmailStatusIcon, StageSelect } from "@/components/partner/StageBadge";
 import { Banners, ConfirmDialog, Modal } from "@/components/crm/ui";
 import { apiFetch } from "@/lib/api";
@@ -195,6 +196,17 @@ export default function PartnerAgencyPage() {
             {agency.description ? <Markdown text={agency.description} /> : <p className="empty">No description yet. Messages are generated from it, so add projects, clients and recent posts.</p>}
           </section>
 
+          <PartnershipPanel
+            agency={agency}
+            meta={meta}
+            onSaved={(saved) => {
+              setAgency(saved);
+              setError(null);
+              setSuccess("Partnership details saved.");
+            }}
+            onError={setError}
+          />
+
           <section className="panel agency-section">
             <h2>Contacts</h2>
             {agency.contacts.length === 0 ? <p className="empty">No contacts. Use Edit to add one.</p> : null}
@@ -235,6 +247,7 @@ export default function PartnerAgencyPage() {
                   <MessageCard
                     key={message.id}
                     message={message}
+                    partnershipModels={meta?.partnership_models}
                     onChanged={load}
                     onError={setError}
                     onNotice={(text) => { setSuccess(text); setError(null); }}

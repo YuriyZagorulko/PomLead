@@ -20,6 +20,7 @@ export type AgencyListItem = {
   last_contacted_at: string | null;
   next_action_at: string | null;
   tags: string[];
+  partnership_interest: string[];
   primary_contact: ContactBrief | null;
   contacts_count: number;
   drafts_count: number;
@@ -51,6 +52,7 @@ export type OutreachMessage = {
   warnings: string[];
   agent_provider: string | null;
   agent_model: string | null;
+  offer_emphasis: string | null;
   generation_cost_usd: number | null;
   sender_mailbox: string | null;
   scheduled_at: string | null;
@@ -95,6 +97,8 @@ export type AgencyDetail = {
   last_contacted_at: string | null;
   next_action_at: string | null;
   tags: string[];
+  partnership_interest: string[];
+  partnership_notes: string | null;
   created_at: string;
   updated_at: string;
   contacts: Contact[];
@@ -105,6 +109,17 @@ export type AgencyDetail = {
 export type PartnerMeta = {
   country_timezones: Record<string, string>;
   restricted_email_countries: string[];
+  partnership_models: { key: string; name: string; enabled: boolean }[];
+};
+
+export type PartnershipModel = {
+  key: string;
+  name: string;
+  description: string;
+  terms: string;
+  params: Record<string, number>;
+  enabled: boolean;
+  order: number;
 };
 
 export const PARTNER_API = "/api/v1/partner-agencies";
@@ -156,7 +171,9 @@ export type PartnerSettings = {
   opt_out_line: string;
   /** provider -> channel+step slot -> model */
   default_models: Record<string, Record<string, string>>;
+  partnership_models: PartnershipModel[];
   defaults: {
+    partnership_models: PartnershipModel[];
     offer: Record<string, string>;
     prompt_template: string;
     general_rules: string;

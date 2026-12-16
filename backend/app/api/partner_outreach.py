@@ -28,6 +28,7 @@ from app.schemas.partner_agencies import (
 )
 from app.services import partner_agencies as agencies
 from app.services import partner_generation as gen
+from app.services import partner_offers as offers
 from app.services.partner_prompt import (
     DEFAULT_CHANNEL_RULES,
     DEFAULT_GENERAL_RULES,
@@ -59,7 +60,9 @@ def _settings_out(config: dict) -> PartnerSettingsOut:
         default_models={
             provider: dict((config.get("default_models") or {}).get(provider) or {}) for provider in ("claude_code", "cursor")
         },
+        partnership_models=offers.configured_models(config),
         defaults={
+            "partnership_models": offers.default_models(),
             "offer": DEFAULT_OFFER,
             "prompt_template": DEFAULT_PROMPT_TEMPLATE,
             "general_rules": DEFAULT_GENERAL_RULES,
@@ -88,6 +91,10 @@ async def put_settings(body: PartnerSettingsIn, session: AsyncSession = Depends(
     for key, default in (("prompt_template", DEFAULT_PROMPT_TEMPLATE), ("general_rules", DEFAULT_GENERAL_RULES), ("opt_out_line", OPT_OUT_LINE)):
         if key in changes and changes[key] is not None and changes[key].strip() == default.strip():
             changes[key] = ""
+    if changes.get("partnership_models") is not None:
+        # Unchanged defaults are stored as [] so later improvements of the defaults still apply.
+        if changes["partnership_models"] == offers.validate_models(offers.default_models()):
+            changes["partnership_models"] = []
     config = await session.run_sync(lambda sync: agencies.update_config(sync, changes))
     return _settings_out(config)
 
@@ -182,6 +189,7 @@ async def start_generation(body: GenerateIn, session: AsyncSession = Depends(get
             variants=body.variants,
             skip_without_description=body.skip_without_description,
             model=(body.model or "").strip() or None,
+            offer=body.offer,
         )
         return _queue(sync, gen.create_job(sync, body.agency_ids, params, provider))
 

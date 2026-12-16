@@ -1,8 +1,8 @@
 """Prompt building and post-generation checks for partner agency outreach messages.
 
 The prompt template and the rules live in partner settings and can be edited in the UI.
-Placeholders in the template: {{general_rules}}, {{channel_rules}}, {{offer}}, {{agency}},
-{{contact}}, {{channel}}, {{step}}, {{previous_messages}}, {{variants}}.
+Placeholders in the template: {{general_rules}}, {{channel_rules}}, {{offer}}, {{partnership}},
+{{agency}}, {{contact}}, {{channel}}, {{step}}, {{previous_messages}}, {{variants}}.
 """
 
 from __future__ import annotations
@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+
+from app.services.partner_offers import partnership_block
 
 OPT_OUT_LINE = "If this isn't relevant, just reply \"no\" and I won't follow up."
 LINKEDIN_NOTE_LIMIT = 200
@@ -37,7 +39,7 @@ DEFAULT_CHANNEL_RULES: dict[str, str] = {
     "email_initial": f"""\
 - 50–125 words, plain text.
 - First line: one specific detail from the description (a project, post or launch), not generic praise.
-- Then: who we are and what we do for agencies — white-label development from their Figma to launch, NDA and non-solicit, no contact with their clients.
+- Then: who we are and how we can work with the agency — the formats from the partnership section, in its order.
 - End with one simple yes/no question, e.g. "Do you ever outsource development when you have more projects than hands?". Do not ask for a call.
 - At most one link, no attachments.
 - The last line must be exactly: {OPT_OUT_LINE}
@@ -72,6 +74,9 @@ Write {{variants}} distinct variant(s).
 
 Our offer:
 {{offer}}
+
+Partnership formats:
+{{partnership}}
 
 Agency:
 {{agency}}
@@ -111,8 +116,11 @@ def channel_rules(config: dict, channel: str, step: str) -> str:
     return rules.get(rules_key(channel, step)) or rules.get(channel) or ""
 
 
-def message_schema(channel: str) -> dict[str, Any]:
-    """Agent answer: {"variants": [{subject?, body, personalization_note, low_personalization}]}."""
+def message_schema(channel: str, offer_keys: list[str] | None = None) -> dict[str, Any]:
+    """Agent answer: {"variants": [{subject?, body, personalization_note, low_personalization, offer_emphasis?}]}.
+
+    offer_emphasis (the lead partnership format) is asked for when offer_keys is not empty.
+    """
     item: dict[str, Any] = {
         "type": "object",
         "properties": {
@@ -126,6 +134,9 @@ def message_schema(channel: str) -> dict[str, Any]:
     if channel == "email":
         item["properties"] = {"subject": {"type": "string"}, **item["properties"]}
         item["required"] = ["subject", *item["required"]]
+    if offer_keys:
+        item["properties"]["offer_emphasis"] = {"type": "string", "enum": list(offer_keys)}
+        item["required"] = [*item["required"], "offer_emphasis"]
     return {
         "type": "object",
         "properties": {"variants": {"type": "array", "items": item}},
@@ -143,10 +154,13 @@ def agency_facts(agency) -> dict[str, Any]:
         "name": agency.name,
         "website": agency.website,
         "country": agency.country,
+        "size": agency.size_range,
         "platforms": list(agency.platforms or []),
         "services": agency.services,
         "description": agency.description,
         "fit_notes": agency.fit_notes,
+        "partnership_interest": list(agency.partnership_interest or []),
+        "partnership_notes": agency.partnership_notes,
     }
 
 
@@ -165,8 +179,14 @@ def build_prompt(
     step: str,
     previous_messages: list[dict[str, Any]],
     variants: int,
+    offer_mode: str = "auto",
+    previous_lead: str | None = None,
 ) -> tuple[str, str]:
-    """Return (system, user) prompts."""
+    """Return (system, user) prompts.
+
+    offer_mode: "auto", "all" or a partnership model key; previous_lead is the format
+    the initial email led with (for follow-up 2).
+    """
     offer = {**DEFAULT_OFFER, **{k: v for k, v in (config.get("offer") or {}).items() if v not in (None,)}}
     template = config.get("prompt_template") or DEFAULT_PROMPT_TEMPLATE
     values = {
@@ -177,6 +197,9 @@ def build_prompt(
         "step": step,
         "variants": str(variants),
         "offer": _block({key: value for key, value in offer.items() if value}),
+        "partnership": partnership_block(
+            config, mode=offer_mode, agency=agency, channel=channel, step=step, previous_lead=previous_lead
+        ),
         "agency": _block(agency_facts(agency)),
         "contact": _block(contact_facts(contact)),
         "previous_messages": _block(previous_messages) if previous_messages else "None.",

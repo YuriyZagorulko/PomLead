@@ -22,6 +22,10 @@ import {
 type Preview = { total: number; without_description: number; blocked_stage: number; to_process: number };
 
 const CHANNELS = ["email", "linkedin_note", "linkedin_dm"];
+const OFFER_HINTS: Record<string, string> = {
+  auto: "Leads with the agency's stated interest; otherwise the agent picks the lead format from its profile.",
+  all: "All enabled formats as equals, in settings order.",
+};
 const MODEL_SOURCE_LABELS: Record<string, string> = { dialog: "chosen here", settings: "settings", configuration: "agent config" };
 const STEPS = ["initial", "follow_up_1", "follow_up_2"];
 
@@ -104,6 +108,7 @@ export function GenerateModal({
       .catch(() => setProviderModels([]));
   }, []);
 
+  const enabledFormats = (settings?.partnership_models ?? []).filter((model) => model.enabled);
   const agentModels = providerModels?.find((item) => item.provider === form.provider) ?? null;
   const slotDefaults = settings?.default_models?.[form.provider];
   const planned = effectiveModels(form, slotDefaults, agentModels?.configuration_model);
@@ -223,6 +228,15 @@ export function GenerateModal({
                 </select>
                 {providerModels === null ? <span className="field-hint">Loading models…</span> : null}
                 {agentModels?.error ? <span className="field-hint">Model list unavailable: {agentModels.error}</span> : null}
+              </label>
+              <label className="form-field">
+                Offer
+                <select className="input-control" value={form.offer} onChange={(e) => setForm({ ...form, offer: e.target.value })}>
+                  <option value="auto">Auto</option>
+                  <option value="all">All models</option>
+                  {enabledFormats.map((model) => <option key={model.key} value={model.key}>{model.name} only</option>)}
+                </select>
+                <span className="field-hint">{OFFER_HINTS[form.offer] ?? "Only this format is mentioned."}</span>
               </label>
               <label className="form-field">
                 Variants per message

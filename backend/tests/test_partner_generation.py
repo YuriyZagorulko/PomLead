@@ -169,6 +169,9 @@ class _Agency:
     services = "Brand + Webflow"
     description = "Launched Northwind rebrand in May."
     fit_notes = "No developers"
+    size_range = "2-10"
+    partnership_interest: list = []
+    partnership_notes = None
 
 
 class _Contact:
@@ -269,13 +272,17 @@ class FakeAgent:
         self.models.append(options.model)
         if "Broken" in prompt:
             return AgentResult(error="Claude Code returned no structured output", error_code="no_structured_output")
-        channel_is_email = "subject" in options.json_schema["properties"]["variants"]["items"]["properties"]
+        props = options.json_schema["properties"]["variants"]["items"]["properties"]
+        channel_is_email = "subject" in props
+        emphasis = props.get("offer_emphasis", {}).get("enum")
         count = int(re.search(r"Write (\d+) distinct", prompt).group(1))
         variants = []
         for index in range(count):
             item = {"body": f"Body {index + 1}", "personalization_note": "used launch", "low_personalization": index == 1}
             if channel_is_email:
                 item["subject"] = "Quick question"
+            if emphasis:
+                item["offer_emphasis"] = emphasis[-1]
             variants.append(item)
         return AgentResult(structured={"variants": variants}, cost_usd=0.02)
 
@@ -682,3 +689,159 @@ async def test_models_endpoint_lists_claude_aliases(async_client):
     claude = next(item for item in response.json() if item["provider"] == "claude_code")
     assert [m["id"] for m in claude["models"]] == ["haiku", "sonnet", "opus"]
     assert claude["configured"] is False
+
+
+# ---------------------------------------------------------------- partnership models
+
+from app.services import partner_offers as offers  # noqa: E402
+
+
+def _prompt(config=None, *, channel="email", step="initial", agency=None, **kw):
+    return build_prompt(
+        config or {}, agency=agency or _Agency(), contact=_Contact(), channel=channel, step=step,
+        previous_messages=[], variants=1, **kw,
+    )[1]
+
+
+def test_auto_without_interest_lets_the_agent_choose_the_lead():
+    user = _prompt(offer_mode="auto")
+    assert "White-label (key: white_label)" in user and "Referral (key: referral)" in user
+    assert "design or branding studio" in user and "personalization_note" in user
+    assert "Would either of these be useful for you?" in user
+    assert "never invent percentages" in user
+    assert "{{" not in user
+
+
+def test_auto_with_interest_leads_with_it():
+    agency = _Agency()
+    agency.partnership_interest = ["referral"]
+    user = _prompt(offer_mode="auto", agency=agency)
+    assert "interested in: Referral. Lead with Referral." in user
+    assert "design or branding studio" not in user
+    assert offers.forced_lead({}, "auto", agency) == "referral"
+
+
+def test_all_mode_and_specific_format():
+    user = _prompt(offer_mode="all")
+    assert "as equals, in the order listed" in user
+    assert user.index("White-label (key") < user.index("Referral (key")
+    only = _prompt(offer_mode="white_label")
+    assert "Present only the White-label format." in only
+    assert "Referral (key" not in only and "payout" not in only.lower()
+    assert offers.emphasis_keys({}, "white_label", "email") == ["white_label"]
+
+
+def test_referral_terms_come_from_settings():
+    models = offers.default_models()
+    models[1]["params"] = {"percent": 15, "months": 6, "payout_days": 30}
+    user = _prompt({"partnership_models": models}, offer_mode="referral")
+    assert "Commission: 15% of the invoices" in user
+    assert "paid for 6 months" in user and "within 30 days" in user
+    assert "10%" not in user
+    assert "introduce the client and get 15% of what they pay us" not in user  # single format: no two-format example
+    both = _prompt({"partnership_models": models}, offer_mode="all")
+    assert "get 15% of what they pay us" in both and "10%" not in both
+
+
+def test_disabled_format_is_left_out_and_cannot_be_chosen():
+    models = offers.default_models()
+    models[1]["enabled"] = False
+    config = {"partnership_models": models}
+    user = _prompt(config, offer_mode="auto")
+    assert "Referral" not in user and "referral" not in user
+    assert offers.emphasis_keys(config, "auto", "email") == ["white_label"]
+    with pytest.raises(ValueError):
+        offers.check_offer_mode(config, "referral")
+
+
+def test_channel_specific_partnership_instructions():
+    note = _prompt(channel="linkedin_note", offer_mode="all")
+    assert "Do not mention partnership formats" in note and "Commission" not in note
+    assert offers.emphasis_keys({}, "all", "linkedin_note") == []
+    dm = _prompt(channel="linkedin_dm")
+    assert "ways of working together are flexible" in dm
+    follow_1 = _prompt(step="follow_up_1")
+    assert "Do not re-pitch the formats" in follow_1
+    follow_2 = _prompt(step="follow_up_2", previous_lead="white_label")
+    assert "emphasis on Referral, the format that came second" in follow_2
+
+
+def test_message_schema_asks_for_offer_emphasis():
+    from app.ai.structured import validate
+
+    schema = message_schema("email", ["white_label", "referral"])
+    item = schema["properties"]["variants"]["items"]
+    assert item["properties"]["offer_emphasis"]["enum"] == ["white_label", "referral"]
+    assert "offer_emphasis" in item["required"]
+    good = {"variants": [{"subject": "Hi", "body": "b", "personalization_note": "n", "low_personalization": False, "offer_emphasis": "referral"}]}
+    assert validate(good, schema) == []
+    good["variants"][0]["offer_emphasis"] = "equity"
+    assert validate(good, schema)
+    assert "offer_emphasis" not in message_schema("linkedin_note")["properties"]["variants"]["items"]["properties"]
+
+
+def test_validate_partnership_models():
+    cleaned = offers.validate_models(offers.default_models())
+    assert [item["order"] for item in cleaned] == [1, 2]
+    bad_cases = [
+        [{"key": "x y", "name": "N", "description": "d"}],
+        [{"key": "unknown", "name": "N", "description": "d"}],
+        [{"key": "aa", "name": "N", "description": "d"}, {"key": "aa", "name": "M", "description": "d"}],
+        [{"key": "rev", "name": "N", "description": "d", "terms": "{{share}}% of revenue"}],
+        [{"key": "rev", "name": "N", "description": "d", "params": {"share": "lots"}}],
+    ]
+    for models in bad_cases:
+        with pytest.raises(ValueError):
+            offers.validate_models(models)
+    custom = offers.validate_models([{"key": "rev_share", "name": "Rev share", "description": "d", "terms": "{{share}}%", "params": {"share": 7.5}}])
+    assert offers.render_terms(custom[0]) == "7.5%"
+
+
+def test_generation_saves_offer_emphasis_and_agent_model(session_factory):
+    ok_id, _, _ = _seed(session_factory)
+    fake = FakeAgent()
+    job_id = _job(session_factory, [ok_id], channels=["email", "linkedin_note"], steps=["initial"], offer="all")
+    gen.execute_job(job_id, session_factory, agent_override=_agent(fake, model="haiku"))
+    with session_factory() as s:
+        rows = s.scalars(select(OutreachMessage).order_by(OutreachMessage.id)).all()
+        assert [(m.channel, m.offer_emphasis, m.agent_model) for m in rows] == [
+            ("email", "referral", "haiku"),  # the agent's choice among the allowed keys
+            ("linkedin_note", None, "haiku"),  # notes never name a format
+        ]
+    assert "as equals" in fake.prompts[0]
+
+
+def test_unlisted_emphasis_from_the_agent_falls_back_to_the_planned_lead():
+    assert gen._emphasis({"offer_emphasis": "equity"}, ["white_label", "referral"], "white_label") == "white_label"
+    assert gen._emphasis({}, ["white_label"], "white_label") == "white_label"
+    assert gen._emphasis({"offer_emphasis": "referral"}, [], None) is None
+
+
+def test_create_job_rejects_unknown_offer(db_session, monkeypatch):
+    monkeypatch.delenv("POMLEAD_MOCK_PROVIDERS", raising=False)
+    _claude_config(db_session, "haiku")
+    agency = agencies.create_agency(db_session, AgencyCreate(name="A", website="a.example", description="d"))
+    params = gen.GenerationParams(channels=["email"], steps=["initial"], offer="equity")
+    with pytest.raises(HTTPException) as exc:
+        gen.create_job(db_session, [agency.id], params, "claude_code")
+    assert exc.value.status_code == 422
+    job = gen.create_job(db_session, [agency.id], gen.GenerationParams(channels=["email"], steps=["initial"], offer="referral"), "claude_code")
+    assert job.params["offer"] == "referral"
+
+
+@pytest.mark.asyncio
+async def test_settings_api_partnership_models(async_client):
+    body = (await async_client.get("/api/v1/partner-agencies/settings")).json()
+    assert [item["key"] for item in body["partnership_models"]] == ["white_label", "referral"]
+    models = body["partnership_models"]
+    models[1]["params"]["percent"] = 12
+    models.append({"key": "rev_share", "name": "Revenue share", "description": "Shared revenue", "terms": "", "params": {}, "enabled": False})
+    saved = await async_client.put("/api/v1/partner-agencies/settings", json={"partnership_models": [models[1], models[0], models[2]]})
+    assert saved.status_code == 200, saved.text
+    data = saved.json()["partnership_models"]
+    assert [(item["key"], item["order"]) for item in data] == [("referral", 1), ("white_label", 2), ("rev_share", 3)]
+    assert data[0]["params"]["percent"] == 12
+    meta = (await async_client.get("/api/v1/partner-agencies/meta")).json()
+    assert [item["key"] for item in meta["partnership_models"]] == ["referral", "white_label", "rev_share"]
+    bad = await async_client.put("/api/v1/partner-agencies/settings", json={"partnership_models": [{"key": "all", "name": "x", "description": "y"}]})
+    assert bad.status_code == 422

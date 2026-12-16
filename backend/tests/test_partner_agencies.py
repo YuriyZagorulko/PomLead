@@ -278,3 +278,56 @@ async def test_api_create_detail_and_stage(async_client):
 
     deleted = await async_client.post("/api/v1/partner-agencies/bulk/delete", json={"ids": [body["id"]]})
     assert deleted.json() == {"deleted": 1}
+
+
+# ---------------------------------------------------------------- partnership interest
+
+
+def test_partnership_interest_changes_are_logged(db_session):
+    agency = _create(db_session, partnership_interest=["referral"])
+    svc.update_agency(db_session, agency, AgencyUpdate(partnership_interest=["white_label", "referral"], partnership_notes="Wants 15%"))
+    svc.update_agency(db_session, agency, AgencyUpdate(partnership_notes="Notes only"))  # no interest change, no entry
+    db_session.commit()
+    rows = db_session.scalars(
+        select(AgencyActivity).where(AgencyActivity.type == "partnership_change").order_by(AgencyActivity.id)
+    ).all()
+    assert [row.payload for row in rows] == [
+        {"from": [], "to": ["referral"]},
+        {"from": ["referral"], "to": ["white_label", "referral"]},
+    ]
+    assert rows[1].text == "Partnership interest: Referral → White-label, Referral"
+    assert agency.partnership_notes == "Notes only"
+
+
+def test_partnership_interest_is_checked_against_settings(db_session):
+    agency = _create(db_session)
+    with pytest.raises(HTTPException) as exc:
+        svc.update_agency(db_session, agency, AgencyUpdate(partnership_interest=["equity"]))
+    assert exc.value.status_code == 422
+    svc.update_agency(db_session, agency, AgencyUpdate(partnership_interest=["unknown", "referral"]))
+    assert agency.partnership_interest == ["referral"]  # a real answer replaces "unknown"
+    svc.update_agency(db_session, agency, AgencyUpdate(partnership_interest=["unknown"]))
+    assert agency.partnership_interest == ["unknown"]
+
+
+def test_partnership_filter(db_session):
+    _create(db_session, name="R", website="r.example", partnership_interest=["referral"])
+    _create(db_session, name="W", website="w.example", partnership_interest=["white_label"])
+    _create(db_session, name="N", website="n.example")
+    names = lambda value: sorted(  # noqa: E731
+        item.name for item in svc.list_page(db_session, svc.AgencyFilters(partnership=value), 1, 50)[0]
+    )
+    assert names("referral") == ["R"]
+    assert names("white_label") == ["W"]
+    assert names("none") == ["N"]
+
+
+def test_csv_carries_partnership_fields(db_session):
+    _create(db_session, partnership_interest=["referral"], partnership_notes="Intro via email")
+    text = svc.export_csv(db_session, svc.AgencyFilters())
+    assert "partnership_interest" in text.splitlines()[0] and "referral" in text and "Intro via email" in text
+    svc.delete_agencies(db_session, [row.id for row in db_session.scalars(select(PartnerAgency)).all()])
+    result = svc.import_csv(db_session, text.replace("referral", "referral;equity").encode())
+    assert result["created"] == 1 and not result["errors"]
+    agency = db_session.scalar(select(PartnerAgency))
+    assert agency.partnership_interest == ["referral"]  # unknown keys are dropped on import

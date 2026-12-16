@@ -83,6 +83,7 @@ export const ACTIVITY_LABELS: Record<string, string> = {
   linkedin_message_sent: "LinkedIn message sent",
   call_booked: "Call booked",
   call_done: "Call done",
+  partnership_change: "Partnership interest",
 };
 
 export const DEFAULT_RESTRICTED_EMAIL_COUNTRIES = ["DE", "AT", "CH", "NL", "IT"];
@@ -388,11 +389,13 @@ export type GenerateForm = {
   provider: string;
   /** Empty: the per channel+step defaults from settings. */
   model: string;
+  /** "auto", "all" or a partnership model key. */
+  offer: string;
   skip_without_description: boolean;
 };
 
 export function defaultGenerateForm(provider = "cursor"): GenerateForm {
-  return { channels: ["email"], steps: ["initial"], contacts: "primary", variants: 1, provider, model: "", skip_without_description: true };
+  return { channels: ["email"], steps: ["initial"], contacts: "primary", variants: 1, provider, model: "", offer: "auto", skip_without_description: true };
 }
 
 /** Claude Code runs only with these aliases (passed as --model). */
@@ -472,4 +475,58 @@ export function missingModelError(
   const missing = effectiveModels(form, defaults, configurationModel).filter((item) => !item.model);
   if (!missing.length) return null;
   return `Choose a model: none set for ${missing.map((item) => MODEL_SLOT_LABELS[item.slot]).join(", ")}. Pick one here or set defaults in Settings → Partner Outreach.`;
+}
+
+
+// ---------------------------------------------------------------- partnership models
+
+export const PARTNERSHIP_UNKNOWN = "unknown";
+
+type ModelRef = { key: string; name: string; enabled?: boolean };
+
+/** Display name for a partnership key; removed models show their key. */
+export function partnershipLabel(key: string, models: ModelRef[] | undefined): string {
+  if (key === PARTNERSHIP_UNKNOWN) return "Unknown";
+  return models?.find((item) => item.key === key)?.name ?? key;
+}
+
+/** Toggle a key in the agency's interest; "unknown" and real formats exclude each other. */
+export function toggleInterest(current: string[], key: string, on: boolean): string[] {
+  if (!on) return current.filter((item) => item !== key);
+  if (key === PARTNERSHIP_UNKNOWN) return [PARTNERSHIP_UNKNOWN];
+  return [...current.filter((item) => item !== PARTNERSHIP_UNKNOWN && item !== key), key];
+}
+
+/** Placeholders like {{percent}} used in terms. */
+export function termPlaceholders(terms: string): string[] {
+  return Array.from(new Set(Array.from(terms.matchAll(/\{\{\s*(\w+)\s*\}\}/g), (m) => m[1])));
+}
+
+/** Terms with {{params}} filled in, as the agent will see them. */
+export function renderTerms(terms: string, params: Record<string, number>): string {
+  return terms.replace(/\{\{\s*(\w+)\s*\}\}/g, (whole, name: string) => (name in params ? String(params[name]) : whole));
+}
+
+/** Problems that the backend would reject, shown before saving. */
+export function partnershipModelsError(models: { key: string; name: string; description: string; terms: string; params: Record<string, number> }[]): string | null {
+  const seen = new Set<string>();
+  for (const model of models) {
+    if (!/^[a-z][a-z0-9_]{1,31}$/.test(model.key)) return `Key “${model.key}”: 2–32 lowercase letters, digits or _.`;
+    if (["unknown", "auto", "all"].includes(model.key)) return `Key “${model.key}” is reserved.`;
+    if (seen.has(model.key)) return `Duplicate key “${model.key}”.`;
+    seen.add(model.key);
+    if (!model.name.trim()) return `${model.key}: name is required.`;
+    if (!model.description.trim()) return `${model.key}: description is required.`;
+    const missing = termPlaceholders(model.terms).filter((name) => !(name in model.params));
+    if (missing.length) return `${model.key}: terms use {{${missing.join("}}, {{")}}} without a value.`;
+  }
+  return null;
+}
+
+export function moveItem<T>(list: T[], index: number, delta: number): T[] {
+  const target = index + delta;
+  if (target < 0 || target >= list.length) return list;
+  const next = [...list];
+  [next[index], next[target]] = [next[target], next[index]];
+  return next;
 }

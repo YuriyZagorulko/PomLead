@@ -10,19 +10,30 @@ import { apiFetch } from "@/lib/api";
 import { downloadCsv, importCsv } from "@/lib/crm";
 import { toQuery } from "@/lib/crm-logic";
 import { AgencyListItem, AgencyPage, PARTNER_API, PartnerMeta } from "@/lib/partner";
-import { PLATFORMS, PRIORITIES, STAGES, agencyPayload, emptyAgencyForm, formatDate, isDue } from "@/lib/partner-logic";
+import {
+  PARTNERSHIP_UNKNOWN,
+  PLATFORMS,
+  PRIORITIES,
+  STAGES,
+  agencyPayload,
+  emptyAgencyForm,
+  formatDate,
+  isDue,
+  partnershipLabel,
+} from "@/lib/partner-logic";
 
 type Filters = {
   q: string;
   stage: string;
   country: string;
   platform: string;
+  partnership: string;
   priority: string;
   action_due: boolean;
   email_blocked: boolean;
 };
 
-const EMPTY_FILTERS: Filters = { q: "", stage: "", country: "", platform: "", priority: "", action_due: false, email_blocked: false };
+const EMPTY_FILTERS: Filters = { q: "", stage: "", country: "", platform: "", partnership: "", priority: "", action_due: false, email_blocked: false };
 
 function filterParams(filters: Filters): string {
   return toQuery({
@@ -30,6 +41,7 @@ function filterParams(filters: Filters): string {
     stage: filters.stage,
     country: filters.country.trim().toUpperCase(),
     platform: filters.platform,
+    partnership: filters.partnership,
     priority: filters.priority,
     action_due: filters.action_due ? "true" : "",
     email_blocked: filters.email_blocked ? "true" : "",
@@ -268,6 +280,12 @@ export default function PartnerAgenciesPage() {
           <option value="">All platforms</option>
           {PLATFORMS.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
+        <select value={filters.partnership} onChange={(e) => updateFilter("partnership", e.target.value)} aria-label="Partnership filter">
+          <option value="">Any partnership</option>
+          {(meta?.partnership_models ?? []).map((model) => <option key={model.key} value={model.key}>{model.name}</option>)}
+          <option value={PARTNERSHIP_UNKNOWN}>Unknown</option>
+          <option value="none">Not set</option>
+        </select>
         <select value={filters.priority} onChange={(e) => updateFilter("priority", e.target.value)} aria-label="Priority filter">
           <option value="">All priorities</option>
           {PRIORITIES.map((value) => <option key={value} value={value}>{value}</option>)}
@@ -331,6 +349,7 @@ export default function PartnerAgenciesPage() {
                 <th><button type="button" className="th-sort" onClick={() => toggleSort("name")}>Name {sortMark("name")}</button></th>
                 <th><button type="button" className="th-sort" onClick={() => toggleSort("country")}>Country {sortMark("country")}</button></th>
                 <th>Platforms</th>
+                <th>Partnership</th>
                 <th>Primary contact</th>
                 <th>Email</th>
                 <th>LinkedIn</th>
@@ -356,6 +375,13 @@ export default function PartnerAgenciesPage() {
                       {!item.email_outreach_allowed ? <div className="cell-sub danger-text" title="Email outreach is off for this agency">no email</div> : null}
                     </td>
                     <td><div className="chip-row">{item.platforms.map((p) => <span key={p} className="chip">{p}</span>)}</div></td>
+                    <td>
+                      {item.partnership_interest.length ? (
+                        <div className="chip-row">
+                          {item.partnership_interest.map((key) => <span key={key} className="chip">{partnershipLabel(key, meta?.partnership_models)}</span>)}
+                        </div>
+                      ) : "—"}
+                    </td>
                     <td>
                       {contact ? (
                         <>

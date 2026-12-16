@@ -80,6 +80,9 @@ class PartnerAgency(Base, TimestampMixin):
     last_contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     tags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    # Partnership model keys the agency is interested in (or "unknown"), set by hand after a reply or call.
+    partnership_interest: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    partnership_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     contacts: Mapped[list["AgencyContact"]] = relationship(
         back_populates="agency", cascade="all, delete-orphan", passive_deletes=True, order_by="AgencyContact.id"
@@ -156,6 +159,8 @@ class OutreachMessage(Base, TimestampMixin):
     agent_provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Model the draft was generated with (e.g. "sonnet" or a Cursor model ID), to compare quality.
     agent_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Partnership model key the message leads with (None for connection notes).
+    offer_emphasis: Mapped[str | None] = mapped_column(String(32), nullable=True)
     generation_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
     sender_mailbox: Mapped[str | None] = mapped_column(String(320), nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
