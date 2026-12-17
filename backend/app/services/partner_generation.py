@@ -30,7 +30,9 @@ from app.models.ai import AIProviderConfiguration, AIProviderSetting
 from app.models.partner_agencies import AgencyContact, OutreachMessage, PartnerAgency, PartnerGenerationJob
 from app.services import partner_agencies as agencies
 from app.services.partner_offers import check_offer_mode, emphasis_keys, forced_lead
+from app.services.partner_humanize import humanize, humanize_enabled, humanize_model
 from app.services.partner_prompt import OPT_OUT_LINE, build_prompt, check_message, is_blocking, message_schema
+from app.services.partner_text import banned_phrases, describe, fix_typography, is_violation, signature_for
 
 log = logging.getLogger(__name__)
 
@@ -459,51 +461,31 @@ def generate_for_agency(
             None,
         )
         to_general = channel == "email" and agencies.email_recipient(agency, contact)[1]
-        system, user = build_prompt(
-            config,
+        offer_keys = emphasis_keys(config, offer_mode, channel)
+        default_lead = forced_lead(config, offer_mode, agency) if offer_keys else None
+        prompt_args = dict(
             agency=agency,
             contact=contact,
             to_general_inbox=to_general,
             channel=channel,
             step=step,
             previous_messages=history,
-            variants=params.variants,
+            variants=1 if target is not None else params.variants,
             offer_mode=offer_mode,
             previous_lead=previous_lead,
         )
-        offer_keys = emphasis_keys(config, offer_mode, channel)
-        default_lead = forced_lead(config, offer_mode, agency) if offer_keys else None
-        result = agent.provider.generate(
-            user,
-            GenerateOptions(
-                system=system, json_schema=message_schema(channel, offer_keys), model=model, timeout_sec=agent.timeout_sec
-            ),
-        )
-        if result.cost_usd:
-            outcome.cost += Decimal(str(result.cost_usd))
-            log.info(
-                "partner generation cost agency=%s channel=%s step=%s model=%s cost_usd=%.4f",
-                agency.id, channel, step, model, result.cost_usd,
-            )
-        if not result.ok:
-            outcome.errors.append(f"{channel}/{step} for {who}: {result.error}")
+        drafts, error = _generate_unit(agent, config, model, offer_keys, prompt_args, outcome, agency.id, opt_out)
+        if not drafts:
+            outcome.errors.append(f"{channel}/{step} for {who}: {error}")
             continue
-        variants = (result.structured or {}).get("variants") or []
-        variants = [item for item in variants if isinstance(item, dict) and str(item.get("body") or "").strip()]
-        if not variants:
-            outcome.errors.append(f"{channel}/{step} for {who}: the agent returned no message")
-            continue
-        variants = variants[: params.variants]
         if target is not None:
-            _apply(target, variants[0], channel, step, agent.kind, model, result.cost_usd, opt_out)
-            target.offer_emphasis = _emphasis(variants[0], offer_keys, default_lead)
+            _store(target, drafts[0], agent.kind, model, offer_keys, default_lead)
             target.status = "draft"
             target.error = None
             outcome.created += 1
         else:
             next_variant = _next_variant(session, agency.id, contact.id if contact else None, channel, step)
-            share = (Decimal(str(result.cost_usd)) / len(variants)) if result.cost_usd else None
-            for offset, item in enumerate(variants):
+            for offset, draft in enumerate(drafts):
                 message = OutreachMessage(
                     agency_id=agency.id,
                     contact_id=contact.id if contact else None,
@@ -514,8 +496,7 @@ def generate_for_agency(
                     body="",
                     warnings=[],
                 )
-                _apply(message, item, channel, step, agent.kind, model, share, opt_out)
-                message.offer_emphasis = _emphasis(item, offer_keys, default_lead)
+                _store(message, draft, agent.kind, model, offer_keys, default_lead)
                 session.add(message)
                 outcome.created += 1
         session.flush()  # later steps see these drafts as history
@@ -523,20 +504,165 @@ def generate_for_agency(
     return outcome
 
 
-def _apply(
-    message: OutreachMessage, item: dict, channel: str, step: str, provider: str, model: str | None, cost, opt_out: str
-) -> None:
-    subject, body, warnings = check_message(
-        channel=channel, step=step, subject=item.get("subject"), body=str(item.get("body") or ""), opt_out_line=opt_out
+@dataclass
+class Draft:
+    """One finished variant: the text after the Humanize pass and the checks, plus the original."""
+
+    item: dict  # the agent's variant (personalization note, offer emphasis, ...)
+    subject: str | None
+    body: str
+    warnings: list[str]
+    original_subject: str | None = None
+    original_body: str | None = None
+    humanize_model: str | None = None
+    cost: Decimal = Decimal("0")
+
+    @property
+    def violations(self) -> list[str]:
+        return [item for item in self.warnings if is_violation(item)]
+
+
+def _generate_unit(
+    agent: ResolvedAgent,
+    config: dict,
+    model: str | None,
+    offer_keys: list[str],
+    prompt_args: dict,
+    outcome: AgencyOutcome,
+    agency_id: int,
+    opt_out: str,
+) -> tuple[list[Draft], str | None]:
+    """Generate, humanize and check one message (all its variants).
+
+    When a variant breaks a text rule (dashes, banned phrases, ...), the message is generated
+    once more with the broken rules named; if that attempt still breaks them or fails, the
+    variants keep the warnings. Returns (drafts, error).
+    """
+    channel, step = prompt_args["channel"], prompt_args["step"]
+    feedback: str | None = None
+    kept: list[Draft] = []
+    for attempt in (1, 2):
+        system, user = build_prompt(config, feedback=feedback, **prompt_args)
+        result = agent.provider.generate(
+            user,
+            GenerateOptions(system=system, json_schema=message_schema(channel, offer_keys), model=model, timeout_sec=agent.timeout_sec),
+        )
+        cost = Decimal(str(result.cost_usd)) if result.cost_usd else Decimal("0")
+        outcome.cost += cost
+        if result.cost_usd:
+            log.info(
+                "partner generation cost agency=%s channel=%s step=%s model=%s attempt=%s cost_usd=%.4f",
+                agency_id, channel, step, model, attempt, result.cost_usd,
+            )
+        variants = (result.structured or {}).get("variants") or [] if result.ok else []
+        variants = [item for item in variants if isinstance(item, dict) and str(item.get("body") or "").strip()]
+        variants = variants[: prompt_args["variants"]]
+        if not variants:
+            if not kept:
+                return [], (result.error if not result.ok else "the agent returned no message")
+            for draft in kept:  # the failed retry still cost something
+                draft.cost += cost / len(kept)
+            return kept, None
+        share = cost / len(variants)
+        drafts = [
+            _finish(agent, config, model, item, channel, step, opt_out, share, feedback, outcome, agency_id)
+            for item in variants
+        ]
+        if kept:  # the first attempt's cost stays with the message
+            earlier = sum((old.cost for old in kept), Decimal("0"))
+            for draft in drafts:
+                draft.cost += earlier / len(drafts)
+        broken = sorted({item for draft in drafts for item in draft.violations})
+        if not broken or attempt == 2:
+            return drafts, None
+        kept = drafts
+        feedback = describe(broken)
+    return kept, None
+
+
+def _finish(
+    agent: ResolvedAgent,
+    config: dict,
+    model: str | None,
+    item: dict,
+    channel: str,
+    step: str,
+    opt_out: str,
+    cost: Decimal,
+    feedback: str | None,
+    outcome: AgencyOutcome,
+    agency_id: int,
+) -> Draft:
+    """Typography fix, the Humanize pass (if enabled), then the checks."""
+    subject = fix_typography(str(item.get("subject") or "")).strip() or None
+    body = fix_typography(str(item.get("body") or "")).strip()
+    draft = Draft(item=item, subject=subject, body=body, warnings=[], cost=cost)
+    extra: list[str] = []
+    if humanize_enabled(config):
+        try:
+            pass_model = check_model(agent.kind, humanize_model(config, agent.kind, model))
+        except AIProviderError as exc:
+            pass_model, extra = None, ["humanize_failed"]
+            log.warning("humanize skipped agency=%s: %s", agency_id, exc.message)
+        if pass_model or not extra:
+            result = humanize(
+                agent.provider,
+                config,
+                channel=channel,
+                step=step,
+                subject=subject,
+                body=body,
+                model=pass_model,
+                timeout_sec=agent.timeout_sec,
+                opt_out_line=opt_out if channel == "email" and step == "initial" else None,
+                feedback=feedback,
+            )
+            if result.cost_usd:
+                draft.cost += Decimal(str(result.cost_usd))
+                outcome.cost += Decimal(str(result.cost_usd))
+                log.info(
+                    "partner humanize cost agency=%s channel=%s step=%s model=%s cost_usd=%.4f",
+                    agency_id, channel, step, pass_model, result.cost_usd,
+                )
+            if result.error:
+                extra.append("humanize_failed")
+                log.warning("humanize failed agency=%s channel=%s step=%s: %s", agency_id, channel, step, result.error[:200])
+            elif result.rejected:
+                extra.append("humanize_rejected")
+                log.info("humanize rejected agency=%s channel=%s step=%s: %s", agency_id, channel, step, result.rejected)
+            else:
+                draft.original_subject, draft.original_body = subject, body
+                draft.subject, draft.body = result.subject, result.body
+                draft.humanize_model = pass_model
+    draft.subject, draft.body, warnings = check_message(
+        channel=channel,
+        step=step,
+        subject=draft.subject,
+        body=draft.body,
+        opt_out_line=opt_out,
+        phrases=banned_phrases(config),
+        signature=signature_for(config),
     )
-    message.subject = subject
-    message.body = body
-    message.warnings = warnings
+    draft.warnings = [*warnings, *extra]
+    return draft
+
+
+def _store(
+    message: OutreachMessage, draft: Draft, provider: str, model: str | None, offer_keys: list[str], default_lead: str | None
+) -> None:
+    item = draft.item
+    message.subject = draft.subject
+    message.body = draft.body
+    message.warnings = draft.warnings
+    message.original_subject = draft.original_subject
+    message.original_body = draft.original_body
+    message.humanize_model = draft.humanize_model
     message.low_personalization = bool(item.get("low_personalization"))
     message.personalization_note = (str(item.get("personalization_note") or "").strip() or None)
     message.agent_provider = provider
     message.agent_model = model
-    message.generation_cost_usd = Decimal(str(cost)).quantize(Decimal("0.0001")) if cost else None
+    message.offer_emphasis = _emphasis(item, offer_keys, default_lead)
+    message.generation_cost_usd = draft.cost.quantize(Decimal("0.0001")) if draft.cost else None
 
 
 def _emphasis(item: dict, keys: list[str], default: str | None) -> str | None:
@@ -706,13 +832,16 @@ def get_message(session: Session, message_id: int) -> OutreachMessage:
 def edit_message(session: Session, message: OutreachMessage, subject: str | None, body: str | None) -> OutreachMessage:
     if message.status not in EDITABLE_STATUSES:
         raise HTTPException(status_code=409, detail=f"A {message.status} message cannot be edited")
-    opt_out = generation_config(session).get("opt_out_line") or OPT_OUT_LINE
+    config = generation_config(session)
+    opt_out = config.get("opt_out_line") or OPT_OUT_LINE
     new_subject, new_body, warnings = check_message(
         channel=message.channel,
         step=message.sequence_step,
         subject=subject if subject is not None else message.subject,
         body=body if body is not None else message.body,
         opt_out_line=opt_out,
+        phrases=banned_phrases(config),
+        signature=signature_for(config),
     )
     message.subject = new_subject
     message.body = new_body

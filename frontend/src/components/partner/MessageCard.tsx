@@ -11,10 +11,10 @@ import {
   LINKEDIN_NOTE_LIMIT,
   PROVIDER_LABELS,
   STEP_LABELS,
-  WARNING_LABELS,
   formatDate,
   partnershipLabel,
   recipientLabel,
+  warningLabel,
 } from "@/lib/partner-logic";
 
 type Props = {
@@ -37,6 +37,7 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
   const [subject, setSubject] = useState(message.subject || "");
   const [body, setBody] = useState(message.body);
   const [busy, setBusy] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
   const [regenJob, setRegenJob] = useState<GenerationJob | null>(null);
   const { job } = useJobPoll(regenJob, (finished) => {
     setRegenJob(null);
@@ -50,6 +51,8 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
   const regenerating = Boolean(job && !jobFinished(job));
 
   const editable = EDITABLE.includes(message.status);
+  const humanized = message.original_body != null;
+  const viewingOriginal = humanized && showOriginal && !editing;
   const blocking = message.warnings.some((warning) => BLOCKING_WARNINGS.includes(warning));
   const length = (editing ? body : message.body).length;
 
@@ -122,6 +125,11 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
             leads with {partnershipLabel(message.offer_emphasis, partnershipModels)}
           </span>
         ) : null}
+        {humanized ? (
+          <span className="badge model-badge" title={`Rewritten by the Humanize pass${message.humanize_model ? ` with ${message.humanize_model}` : ""}`}>
+            humanized{message.humanize_model ? ` · ${message.humanize_model}` : ""}
+          </span>
+        ) : null}
         {message.low_personalization ? <span className="badge warn" title={message.personalization_note || ""}>low personalization</span> : null}
         <span className="activity-time">
           {message.agent_provider ? `${PROVIDER_LABELS[message.agent_provider] || message.agent_provider} · ` : ""}
@@ -139,8 +147,28 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
         </div>
       ) : (
         <>
-          {message.subject ? <div className="message-subject">{message.subject}</div> : null}
-          <div className="pre-wrap message-body">{message.body}</div>
+          {humanized ? (
+            <div className="version-switch" role="group" aria-label="Version">
+              <button type="button" className={`btn btn-xs${viewingOriginal ? " secondary" : ""}`} aria-pressed={!viewingOriginal} onClick={() => setShowOriginal(false)}>
+                After Humanize
+              </button>
+              <button type="button" className={`btn btn-xs${viewingOriginal ? "" : " secondary"}`} aria-pressed={viewingOriginal} onClick={() => setShowOriginal(true)}>
+                Before (original)
+              </button>
+            </div>
+          ) : null}
+          {viewingOriginal ? (
+            <>
+              {message.original_subject ? <div className="message-subject">{message.original_subject}</div> : null}
+              <div className="pre-wrap message-body message-original">{message.original_body}</div>
+              <div className="field-hint">Original draft before the Humanize pass, for comparison only. Approve, Copy and Edit use the “After Humanize” text.</div>
+            </>
+          ) : (
+            <>
+              {message.subject ? <div className="message-subject">{message.subject}</div> : null}
+              <div className="pre-wrap message-body">{message.body}</div>
+            </>
+          )}
         </>
       )}
 
@@ -153,7 +181,7 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
         <ul className="warning-list">
           {message.warnings.map((warning) => (
             <li key={warning} className={BLOCKING_WARNINGS.includes(warning) ? "danger-text" : ""}>
-              {WARNING_LABELS[warning] || warning}
+              {warningLabel(warning)}
             </li>
           ))}
         </ul>

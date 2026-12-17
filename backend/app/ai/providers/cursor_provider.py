@@ -138,7 +138,7 @@ class CursorProvider:
         Cursor has no schema support, so with a schema the JSON is parsed from the
         text and validated here; an invalid answer gets one automatic retry.
         """
-        system = options.system or ""
+        system = "\n\n".join(part.strip() for part in (options.system, options.append_system) if part and part.strip())
         if options.json_schema is None:
             try:
                 return AgentResult(text=self.complete(system, prompt, options.model))

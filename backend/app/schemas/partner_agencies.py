@@ -304,6 +304,10 @@ class MessageOut(BaseModel):
     agent_model: str | None
     offer_emphasis: str | None
     generation_cost_usd: float | None
+    # Before the Humanize pass; None when the pass did not run.
+    original_subject: str | None = None
+    original_body: str | None = None
+    humanize_model: str | None = None
     sender_mailbox: str | None
     # Email only: the address the message goes to; is_general when it is the agency's general inbox.
     recipient_email: str | None = None
@@ -416,6 +420,39 @@ class PartnerSettingsIn(BaseModel):
     # provider -> channel+step slot -> model; an empty value clears the slot.
     default_models: dict[str, dict[str, str]] | None = None
     partnership_models: list[dict] | None = Field(default=None, max_length=12)
+    humanize_enabled: bool | None = None
+    # provider -> model for the Humanize pass; empty Cursor value = the generation model.
+    humanize_models: dict[str, str] | None = None
+    # Empty string = the sender name from Our offer.
+    signature: str | None = Field(default=None, max_length=128)
+    banned_phrases: list[str] | None = Field(default=None, max_length=200)
+
+    @field_validator("banned_phrases")
+    @classmethod
+    def _banned(cls, value):
+        if value is None:
+            return None
+        from app.services.partner_text import clean_phrases
+
+        return clean_phrases(value)
+
+    @field_validator("humanize_models")
+    @classmethod
+    def _humanize_models(cls, value):
+        if value is None:
+            return None
+        from app.ai.providers.errors import AIProviderError
+        from app.services.partner_generation import check_model
+
+        out: dict[str, str] = {}
+        for provider, model in value.items():
+            if provider not in ("cursor", "claude_code"):
+                raise ValueError(f"Unknown provider: {provider}")
+            try:
+                out[provider] = check_model(provider, model) or ""
+            except AIProviderError as exc:
+                raise ValueError(exc.message) from exc
+        return out
 
     @field_validator("partnership_models")
     @classmethod
@@ -490,6 +527,10 @@ class PartnerSettingsOut(BaseModel):
     opt_out_line: str
     default_models: dict[str, dict[str, str]]
     partnership_models: list[dict]
+    humanize_enabled: bool
+    humanize_models: dict[str, str]
+    signature: str
+    banned_phrases: list[str]
     defaults: dict
 
 

@@ -63,6 +63,9 @@ class GenerateOptions:
     """Options for one agent generation call."""
 
     system: str | None = None
+    # Extra system instructions (e.g. a skill's text). Claude Code gets them through
+    # --append-system-prompt-file; Cursor gets them in the prompt after the system text.
+    append_system: str | None = None
     # When set, the provider must return an object matching this JSON Schema in AgentResult.structured.
     json_schema: dict[str, Any] | None = None
     model: str | None = None

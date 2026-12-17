@@ -29,6 +29,8 @@ from app.schemas.partner_agencies import (
 from app.services import partner_agencies as agencies
 from app.services import partner_generation as gen
 from app.services import partner_offers as offers
+from app.services.partner_humanize import DEFAULT_HUMANIZE_MODELS, humanize_enabled
+from app.services.partner_text import DEFAULT_BANNED_PHRASES, banned_phrases
 from app.services.partner_prompt import (
     DEFAULT_CHANNEL_RULES,
     DEFAULT_GENERAL_RULES,
@@ -61,7 +63,13 @@ def _settings_out(config: dict) -> PartnerSettingsOut:
             provider: dict((config.get("default_models") or {}).get(provider) or {}) for provider in ("claude_code", "cursor")
         },
         partnership_models=offers.configured_models(config),
+        humanize_enabled=humanize_enabled(config),
+        humanize_models={**DEFAULT_HUMANIZE_MODELS, **(config.get("humanize_models") or {})},
+        signature=config.get("signature") or "",
+        banned_phrases=banned_phrases(config),
         defaults={
+            "humanize_models": DEFAULT_HUMANIZE_MODELS,
+            "banned_phrases": DEFAULT_BANNED_PHRASES,
             "partnership_models": offers.default_models(),
             "offer": DEFAULT_OFFER,
             "prompt_template": DEFAULT_PROMPT_TEMPLATE,
@@ -95,7 +103,14 @@ async def put_settings(body: PartnerSettingsIn, session: AsyncSession = Depends(
         # Unchanged defaults are stored as [] so later improvements of the defaults still apply.
         if changes["partnership_models"] == offers.validate_models(offers.default_models()):
             changes["partnership_models"] = []
-    config = await session.run_sync(lambda sync: agencies.update_config(sync, changes))
+    clear: tuple[str, ...] = ()
+    if changes.get("banned_phrases") is not None and changes["banned_phrases"] == DEFAULT_BANNED_PHRASES:
+        # The unchanged default list is not stored, so later improvements of it still apply.
+        changes["banned_phrases"] = None
+        clear = ("banned_phrases",)
+    if changes.get("signature") is not None:
+        changes["signature"] = changes["signature"].strip()
+    config = await session.run_sync(lambda sync: agencies.update_config(sync, changes, clear=clear))
     return _settings_out(config)
 
 

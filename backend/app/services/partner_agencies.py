@@ -57,6 +57,14 @@ SETTINGS_DEFAULTS: dict = {
     "default_models": {},
     # Empty list = the built-in formats (white_label, referral); see partner_offers.
     "partnership_models": [],
+    # Humanize pass (partner_humanize): on by default; Claude Code uses haiku, an empty Cursor
+    # model means the generation model.
+    "humanize_enabled": True,
+    "humanize_models": {"claude_code": "haiku", "cursor": ""},
+    # Empty = the sender name from "offer".
+    "signature": "",
+    # None = the built-in list (partner_text.DEFAULT_BANNED_PHRASES).
+    "banned_phrases": None,
 }
 
 
@@ -75,9 +83,12 @@ def get_config(session: Session) -> dict:
     return {**SETTINGS_DEFAULTS, **stored}
 
 
-def update_config(session: Session, changes: dict) -> dict:
+def update_config(session: Session, changes: dict, clear: tuple[str, ...] = ()) -> dict:
+    """Merge changes into the stored settings; None values are ignored, keys in clear are removed."""
     row = _settings_row(session)
     merged = {**(row.config or {}), **{key: value for key, value in changes.items() if value is not None}}
+    for key in clear:
+        merged.pop(key, None)
     row.config = merged  # reassign so the JSON column is marked dirty
     session.flush()
     return get_config(session)
@@ -553,6 +564,9 @@ def message_out(message: OutreachMessage, names: dict[int, str]) -> MessageOut:
         agent_model=message.agent_model,
         offer_emphasis=message.offer_emphasis,
         generation_cost_usd=float(message.generation_cost_usd) if message.generation_cost_usd is not None else None,
+        original_subject=message.original_subject,
+        original_body=message.original_body,
+        humanize_model=message.humanize_model,
         sender_mailbox=message.sender_mailbox,
         recipient_email=recipient,
         recipient_is_general=is_general,

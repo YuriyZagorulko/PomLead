@@ -3,11 +3,11 @@
 
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { ArgsError, buildArgs } from "./args.mjs";
+import { APPEND_SYSTEM_FILE, ArgsError, buildArgs } from "./args.mjs";
 
 const PORT = Number(process.env.PORT || 8098);
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
@@ -86,13 +86,20 @@ function cliEnv(authMode, apiKey) {
   return env;
 }
 
-async function runClaude(body, args) {
+async function runClaude(body) {
   const authMode = body.auth_mode === "api_key" ? "api_key" : "oauth_token";
   const apiKey = authMode === "api_key" ? String(body.api_key || "") : "";
   const secrets = [apiKey, process.env.CLAUDE_CODE_OAUTH_TOKEN || ""];
   const timeoutMs = Math.min(Math.max(Number(body.timeout_sec) || 120, 10), MAX_TIMEOUT_SEC) * 1000;
   const cwd = await mkdtemp(join(tmpdir(), "claude-run-"));
   try {
+    // Extra system instructions (e.g. the humanizer skill) go through a file, not argv.
+    let appendSystemFile;
+    if (typeof body.append_system_prompt === "string" && body.append_system_prompt.trim()) {
+      appendSystemFile = join(cwd, APPEND_SYSTEM_FILE);
+      await writeFile(appendSystemFile, body.append_system_prompt, { encoding: "utf8", mode: 0o600 });
+    }
+    const args = buildArgs(body, { appendSystemFile });
     return await new Promise((resolve) => {
       const child = spawn(CLAUDE_BIN, args, { cwd, env: cliEnv(authMode, apiKey), stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "";
@@ -156,9 +163,10 @@ async function handleGenerate(req, res) {
       "CLAUDE_CODE_OAUTH_TOKEN is not set for pomlead-claude-worker. Run `claude setup-token`, put the token in .env and recreate the container.",
     );
   }
-  let args;
+  let model;
   try {
-    args = buildArgs(body);
+    const checked = buildArgs(body); // validates before queueing
+    model = checked[checked.indexOf("--model") + 1];
   } catch (err) {
     if (err instanceof ArgsError) return fail(res, 400, err.code, err.message);
     throw err;
@@ -167,8 +175,9 @@ async function handleGenerate(req, res) {
   const started = Date.now();
   await acquire();
   try {
-    const result = await runClaude(body, args);
-    console.log(`[${id}] mode=${body.auth_mode || "oauth_token"} model=${args[args.indexOf("--model") + 1]} exit=${result.exit_code ?? "-"} timed_out=${Boolean(result.timed_out)} ms=${Date.now() - started}`);
+    const result = await runClaude(body);
+    const append = body.append_system_prompt ? " append_system=yes" : "";
+    console.log(`[${id}] mode=${body.auth_mode || "oauth_token"} model=${model}${append} exit=${result.exit_code ?? "-"} timed_out=${Boolean(result.timed_out)} ms=${Date.now() - started}`);
     return json(res, result.ok ? 200 : 502, result);
   } finally {
     release();

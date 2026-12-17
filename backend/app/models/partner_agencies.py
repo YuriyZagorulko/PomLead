@@ -162,6 +162,10 @@ class OutreachMessage(Base, TimestampMixin):
     # Partnership model key the message leads with (None for connection notes).
     offer_emphasis: Mapped[str | None] = mapped_column(String(32), nullable=True)
     generation_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    # The generated text before the Humanize pass (None when the pass did not run).
+    original_subject: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    original_body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    humanize_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     sender_mailbox: Mapped[str | None] = mapped_column(String(320), nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

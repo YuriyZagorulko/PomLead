@@ -244,10 +244,10 @@ def partnership_block(
             reward = f"get {_number(percent)}% of what they pay us" if percent is not None else "we take it from there"
             parts.append(
                 "Mention every format above in one or two short sentences in total, the lead format first. "
-                f'Example: "We can build under your brand, or — if you\'d rather not manage dev — you simply '
+                f'Example: "We can build under your brand. Or, if you\'d rather not manage dev, you simply '
                 f'introduce the client and {reward}." '
                 'The closing question must fit every format, not only the lead one, '
-                'e.g. "Would either of these be useful for you?" — not a question about outsourcing development only.'
+                'e.g. "Would either of these be useful for you?", not a question about outsourcing development only.'
             )
         else:
             parts.append("Describe this format in one short sentence.")

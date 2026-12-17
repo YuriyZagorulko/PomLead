@@ -46,3 +46,13 @@ test("keeps tools disabled and adds bare and budget only in api_key mode", () =>
   assert.equal(flag(api, "--json-schema"), '{"type":"object"}');
   assert.equal(flag(api, "--system-prompt"), "Be brief");
 });
+
+test("passes extra system instructions only as a file path", () => {
+  const without = buildArgs({ model: "haiku", system: "Base", append_system_prompt: "Skill text" });
+  assert.equal(without.includes("--append-system-prompt-file"), false);
+  assert.equal(without.some((item) => item.includes("Skill text")), false);
+  const args = buildArgs({ model: "haiku", system: "Base" }, { appendSystemFile: "/tmp/run/append-system-prompt.md" });
+  assert.equal(flag(args, "--append-system-prompt-file"), "/tmp/run/append-system-prompt.md");
+  assert.equal(flag(args, "--system-prompt"), "Base");
+  assert.equal(flag(args, "--model"), "haiku");
+});

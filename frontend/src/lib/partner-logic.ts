@@ -388,7 +388,35 @@ export const WARNING_LABELS: Record<string, string> = {
   subject_length: "Subject should be 2–5 words",
   links_in_note: "LinkedIn note should not contain links",
   self_description: "Describes us as small, solo or a team; we are “a web development studio”",
+  word_count: "Initial email should be 50–125 words",
+  humanize_failed: "Humanize pass failed; this is the original draft",
+  humanize_rejected: "Humanize pass changed facts, links or length; the original draft was kept",
+  dashes: "Contains a long or medium dash (— or –)",
+  sign_off: "Contains a formal closing (Best regards, Cheers, Thanks in advance…)",
+  emoji: "Contains emoji",
+  markdown: "Contains markdown, bold text or a list",
 };
+
+const BANNED_PREFIX = "banned_phrase:";
+
+/** Readable text for a warning code; banned phrases carry the phrase: "banned_phrase:leverage". */
+export function warningLabel(warning: string): string {
+  if (warning.startsWith(BANNED_PREFIX)) return `Contains the banned phrase “${warning.slice(BANNED_PREFIX.length)}”`;
+  return WARNING_LABELS[warning] || warning;
+}
+
+/** Banned phrases from the settings textarea: one per line, trimmed, without duplicates (case ignored). */
+export function parseBannedPhrases(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const phrase = line.replace(/\s+/g, " ").trim();
+    if (!phrase || seen.has(phrase.toLowerCase())) continue;
+    seen.add(phrase.toLowerCase());
+    out.push(phrase);
+  }
+  return out;
+}
 
 export const BLOCKING_WARNINGS = ["note_too_long", "missing_subject", "empty_body"];
 

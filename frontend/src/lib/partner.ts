@@ -54,6 +54,10 @@ export type OutreachMessage = {
   agent_model: string | null;
   offer_emphasis: string | null;
   generation_cost_usd: number | null;
+  /** The draft before the Humanize pass; null when the pass did not run. */
+  original_subject?: string | null;
+  original_body?: string | null;
+  humanize_model?: string | null;
   sender_mailbox: string | null;
   recipient_email?: string | null;
   recipient_is_general?: boolean;
@@ -174,7 +178,15 @@ export type PartnerSettings = {
   /** provider -> channel+step slot -> model */
   default_models: Record<string, Record<string, string>>;
   partnership_models: PartnershipModel[];
+  humanize_enabled: boolean;
+  /** provider -> model of the Humanize pass; empty Cursor value = the generation model. */
+  humanize_models: Record<string, string>;
+  /** Empty = the sender name. */
+  signature: string;
+  banned_phrases: string[];
   defaults: {
+    humanize_models: Record<string, string>;
+    banned_phrases: string[];
     partnership_models: PartnershipModel[];
     offer: Record<string, string>;
     prompt_template: string;

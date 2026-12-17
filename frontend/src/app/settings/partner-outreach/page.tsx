@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { PARTNER_API, PartnerSettings, ProviderModels } from "@/lib/partner";
 import { PartnershipModelsEditor } from "@/components/partner/PartnershipModelsEditor";
-import { CLAUDE_MODELS, MODEL_SLOTS, MODEL_SLOT_LABELS, PROVIDER_LABELS, partnershipModelsError } from "@/lib/partner-logic";
+import { CLAUDE_MODELS, MODEL_SLOTS, MODEL_SLOT_LABELS, PROVIDER_LABELS, parseBannedPhrases, partnershipModelsError } from "@/lib/partner-logic";
 
 const OFFER_FIELDS: [string, string, string][] = [
   ["company_name", "Company name", "Pomvix"],
@@ -26,6 +26,7 @@ const RULE_LABELS: [string, string][] = [
 export default function PartnerOutreachSettingsPage() {
   const [settings, setSettings] = useState<PartnerSettings | null>(null);
   const [restricted, setRestricted] = useState("");
+  const [banned, setBanned] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,6 +35,7 @@ export default function PartnerOutreachSettingsPage() {
   function apply(data: PartnerSettings) {
     setSettings(data);
     setRestricted(data.restricted_email_countries.join(", "));
+    setBanned(data.banned_phrases.join("\n"));
   }
 
   useEffect(() => {
@@ -75,6 +77,10 @@ export default function PartnerOutreachSettingsPage() {
           opt_out_line: settings.opt_out_line,
           default_models: settings.default_models,
           partnership_models: settings.partnership_models,
+          humanize_enabled: settings.humanize_enabled,
+          humanize_models: settings.humanize_models,
+          signature: settings.signature,
+          banned_phrases: parseBannedPhrases(banned),
         }),
       });
       apply(saved);
@@ -172,6 +178,63 @@ export default function PartnerOutreachSettingsPage() {
         {providerModels?.find((item) => item.provider === "cursor")?.error ? (
           <p className="field-hint">Cursor model list unavailable: {providerModels.find((item) => item.provider === "cursor")?.error}</p>
         ) : null}
+      </section>
+
+      <section className="panel agency-section">
+        <h2>Humanize and text rules</h2>
+        <p className="field-hint">
+          After a draft is generated, a second agent call rewrites it by the humanizer skill (github.com/blader/humanizer, MIT) so it reads like
+          a person wrote it. Facts, names, numbers, the link and the opt-out line stay; if they change, the original draft is kept. Review drafts
+          shows both versions. Then the text rules below are checked in code: quotes, ellipses and non-breaking spaces are fixed automatically;
+          dashes, banned phrases, formal closings, emoji or markdown trigger one automatic regeneration, and what is left becomes a warning.
+        </p>
+        <label className="form-field toggle-field">
+          <input type="checkbox" checked={settings.humanize_enabled} onChange={(e) => set("humanize_enabled", e.target.checked)} />
+          Run the Humanize pass after generation
+        </label>
+        <div className="form-grid">
+          <label className="form-field">
+            Humanize model · Claude Code
+            <select className="input-control" value={settings.humanize_models.claude_code || defaults.humanize_models.claude_code}
+              onChange={(e) => set("humanize_models", { ...settings.humanize_models, claude_code: e.target.value })}>
+              {CLAUDE_MODELS.map((id) => <option key={id} value={id}>{id}</option>)}
+            </select>
+            <span className="field-hint">Default haiku.</span>
+          </label>
+          <label className="form-field">
+            Humanize model · Cursor
+            <select className="input-control" value={settings.humanize_models.cursor || ""}
+              onChange={(e) => set("humanize_models", { ...settings.humanize_models, cursor: e.target.value })}>
+              <option value="">Same as the generation model</option>
+              {(() => {
+                const ids = (providerModels?.find((item) => item.provider === "cursor")?.models ?? []).map((model) => model.id);
+                const value = settings.humanize_models.cursor || "";
+                return (value && !ids.includes(value) ? [value, ...ids] : ids).map((id) => <option key={id} value={id}>{id}</option>);
+              })()}
+            </select>
+          </label>
+          <label className="form-field">
+            Signature
+            <input className="input-control" placeholder={settings.offer.sender_name || "Sender name"} value={settings.signature}
+              onChange={(e) => set("signature", e.target.value)} />
+            <span className="field-hint">
+              Added to emails on its own line (before the opt-out line). Empty uses the sender name
+              {settings.offer.sender_name ? ` (${settings.offer.sender_name})` : ", which is empty now, so no signature is added"}.
+            </span>
+          </label>
+        </div>
+        <label className="form-field">
+          <span className="prompt-label">
+            Banned words and phrases (one per line)
+            {parseBannedPhrases(banned).join("\n") !== defaults.banned_phrases.join("\n") ? (
+              <button type="button" className="btn secondary btn-xs" onClick={(e) => { e.preventDefault(); setBanned(defaults.banned_phrases.join("\n")); }}>
+                Reset to default
+              </button>
+            ) : <span className="cell-sub">default</span>}
+          </span>
+          <textarea className="input-control md-textarea" rows={10} value={banned} onChange={(e) => setBanned(e.target.value)} />
+          <span className="field-hint">Case is ignored; a single word also matches its forms (leverage → leveraging). Sent to the agent and checked after generation.</span>
+        </label>
       </section>
 
       <section className="panel agency-section">

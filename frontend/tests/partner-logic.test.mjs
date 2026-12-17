@@ -193,3 +193,14 @@ test("the email contact is the primary usable contact", () => {
 test("the description hint asks for what was liked, not only facts", () => {
   assert.match(logic.DESCRIPTION_HINT, /что вам понравилось в их работе/);
 });
+
+test("warning labels name the banned phrase and the Humanize outcome", () => {
+  assert.equal(logic.warningLabel("banned_phrase:leverage"), "Contains the banned phrase “leverage”");
+  assert.match(logic.warningLabel("dashes"), /dash/);
+  assert.match(logic.warningLabel("humanize_rejected"), /original draft was kept/);
+  assert.equal(logic.warningLabel("something_new"), "something_new");
+});
+
+test("banned phrases from the textarea are trimmed and deduplicated", () => {
+  assert.deepEqual(logic.parseBannedPhrases("  leverage \nLeverage\n\nI hope  you're well\n"), ["leverage", "I hope you're well"]);
+});

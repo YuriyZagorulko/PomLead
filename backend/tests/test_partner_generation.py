@@ -192,7 +192,7 @@ def test_prompt_contains_facts_rules_and_history():
     assert "Northwind rebrand" in user
     assert "Ann Lee" in user and "CEO" in user
     assert "Pomvix" in user and "Yuri" in user
-    assert "1–2 sentences" in user  # follow-up 1 rules
+    assert "1 or 2 sentences" in user  # follow-up 1 rules
     assert "First email" in user
     assert "Write 2 distinct variant(s)" in user
     assert "{{" not in user
@@ -237,8 +237,8 @@ def test_opt_out_line_is_added_once_to_initial_email():
     _, again, warnings2 = check_message(channel="email", step="initial", subject="Quick question", body=body)
     assert again == body and "opt_out_added" not in warnings2
     curly = "Hi.\n\nIf this isn’t relevant, just reply “no” and I won’t follow up."
-    _, kept, _ = check_message(channel="email", step="initial", subject="Quick question", body=curly)
-    assert kept == curly
+    _, kept, curly_warnings = check_message(channel="email", step="initial", subject="Quick question", body=curly)
+    assert kept == "Hi.\n\n" + OPT_OUT_LINE and "opt_out_added" not in curly_warnings  # quotes straightened, not re-added
     _, follow, w3 = check_message(channel="email", step="follow_up_1", subject="Re", body="Nudge")
     assert OPT_OUT_LINE not in follow and "opt_out_added" not in w3
 
@@ -260,14 +260,27 @@ def session_factory(tmp_path):
     engine.dispose()
 
 
+def _draft_from_humanize_prompt(prompt: str) -> dict:
+    """The subject and body inside <draft>…</draft> of a Humanize prompt."""
+    draft = prompt.split("<draft>\n", 1)[1].rsplit("\n</draft>", 1)[0]
+    if draft.startswith("Subject: "):
+        subject, body = draft.split("\n", 1)
+        return {"subject": subject[len("Subject: "):], "body": body}
+    return {"body": draft}
+
+
 class FakeAgent:
     """Returns one message per variant; fails for agencies whose name contains 'Broken'."""
 
     def __init__(self):
         self.prompts: list[str] = []
         self.models: list[str | None] = []
+        self.humanize_calls: list[tuple[str, GenerateOptions]] = []
 
     def generate(self, prompt: str, options: GenerateOptions) -> AgentResult:
+        if options.append_system:  # the Humanize pass: return the draft unchanged, at no cost
+            self.humanize_calls.append((prompt, options))
+            return AgentResult(structured=_draft_from_humanize_prompt(prompt), cost_usd=0.0)
         self.prompts.append(prompt)
         self.models.append(options.model)
         if "Broken" in prompt:
@@ -548,7 +561,7 @@ async def test_settings_api_roundtrip(async_client):
     assert data["default_provider"] == "claude_code"
     assert data["offer"]["sender_name"] == "Yuri"
     assert data["channel_rules"]["linkedin_dm"] == "Custom DM rule"
-    assert "50–125 words" in data["channel_rules"]["email_initial"]
+    assert "50 to 125 words" in data["channel_rules"]["email_initial"]
     bad = await async_client.put("/api/v1/partner-agencies/settings", json={"channel_rules": {"fax": "x"}})
     assert bad.status_code == 422
 

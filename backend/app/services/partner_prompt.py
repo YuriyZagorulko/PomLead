@@ -12,9 +12,19 @@ import re
 from typing import Any
 
 from app.services.partner_offers import partnership_block
+from app.services.partner_text import (
+    VIOLATION_LABELS,
+    apply_signature,
+    banned_phrases,
+    fix_typography,
+    rules_text,
+    text_violations,
+    word_count,
+)
 
 OPT_OUT_LINE = "If this isn't relevant, just reply \"no\" and I won't follow up."
 LINKEDIN_NOTE_LIMIT = 200
+EMAIL_INITIAL_WORDS = (50, 125)
 
 DEFAULT_OFFER: dict[str, str] = {
     "company_name": "Pomvix",
@@ -39,27 +49,27 @@ DEFAULT_GENERAL_RULES = """\
 
 DEFAULT_CHANNEL_RULES: dict[str, str] = {
     "email_initial": f"""\
-- 50–125 words, plain text.
-- First line: a concrete observation about their work — what is strong in a specific project and why. Do not retell the agency its own client or project (not "I saw your rebrand for X, a local coffee roaster"): they know their work. No generic praise.
+- 50 to 125 words, plain text.
+- First line: a concrete observation about their work: what is strong in a specific project and why. Do not retell the agency its own client or project (not "I saw your rebrand for X, a local coffee roaster"): they know their work. No generic praise.
 - Take the observation from the description. If it gives only facts about projects and no view of what is strong, do not invent one: write a neutral first line and set low_personalization to true.
-- Then: who we are and how we can work with the agency — the formats from the partnership section, in its order.
+- Then: who we are and how we can work with the agency, using the formats from the partnership section in its order.
 - End with one simple yes/no question that fits every format you mentioned, not just one of them, e.g. "Would any of this be useful for your projects?". Do not ask for a call.
 - At most one link, no attachments.
 - The last line must be exactly: {OPT_OUT_LINE}
-- subject: 2–5 words, no clickbait.""",
+- subject: 2 to 5 words, no clickbait.""",
     "email_follow_up_1": """\
-- 1–2 sentences. A light nudge in the same thread; do not repeat the main pitch.
-- subject: reuse the initial subject idea in 2–5 words (it will be sent as a reply).""",
+- 1 or 2 sentences. A light nudge in the same thread; do not repeat the main pitch.
+- subject: reuse the initial subject idea in 2 to 5 words (it will be sent as a reply).""",
     "email_follow_up_2": """\
 - The last email of the sequence: offer something useful (a short work example or a short video walkthrough) and close politely.
-- 2–4 sentences. At most one link.
-- subject: 2–5 words (it will be sent as a reply).""",
+- 2 to 4 sentences. At most one link.
+- subject: 2 to 5 words (it will be sent as a reply).""",
     "linkedin_note": f"""\
 - A LinkedIn connection request note: at most {LINKEDIN_NOTE_LIMIT} characters including spaces.
 - A reason to connect plus one line about who we are. No pitch for services, no links.
 - No subject.""",
     "linkedin_dm": """\
-- Sent after the connection request is accepted. 2–3 sentences.
+- Sent after the connection request is accepted. 2 or 3 sentences.
 - Do not duplicate the email; you may mention that you also emailed.
 - No subject.""",
 }
@@ -108,6 +118,10 @@ WARNING_LABELS = {
     "subject_length": "Subject should be 2–5 words",
     "links_in_note": "LinkedIn note should not contain links",
     "self_description": "Describes us as small, solo or a team; we are “a web development studio”",
+    "word_count": f"Initial email should be {EMAIL_INITIAL_WORDS[0]}–{EMAIL_INITIAL_WORDS[1]} words",
+    "humanize_failed": "Humanize pass failed; this is the original draft",
+    "humanize_rejected": "Humanize pass changed facts, links or length; the original draft was kept",
+    **VIOLATION_LABELS,
 }
 
 # How we must not describe ourselves (non-blocking warning).
@@ -199,11 +213,13 @@ def build_prompt(
     offer_mode: str = "auto",
     previous_lead: str | None = None,
     to_general_inbox: bool = False,
+    feedback: str | None = None,
 ) -> tuple[str, str]:
     """Return (system, user) prompts.
 
     offer_mode: "auto", "all" or a partnership model key; previous_lead is the format
-    the initial email led with (for follow-up 2).
+    the initial email led with (for follow-up 2). The hard text rules always go into the
+    system prompt, whatever the template says. feedback: the rules the previous attempt broke.
     """
     offer = {**DEFAULT_OFFER, **{k: v for k, v in (config.get("offer") or {}).items() if v not in (None,)}}
     template = config.get("prompt_template") or DEFAULT_PROMPT_TEMPLATE
@@ -223,7 +239,9 @@ def build_prompt(
         "previous_messages": _block(previous_messages) if previous_messages else "None.",
     }
     user = re.sub(r"\{\{\s*(\w+)\s*\}\}", lambda m: values.get(m.group(1), m.group(0)), template)
-    return SYSTEM_PROMPT, user
+    if feedback:
+        user += f"\n\nYour previous answer broke these rules: {feedback}. Write it again without breaking any rule.\n"
+    return f"{SYSTEM_PROMPT}\n\n{rules_text(config)}", user
 
 
 # ---------------------------------------------------------------- checks
@@ -242,15 +260,18 @@ def check_message(
     subject: str | None,
     body: str,
     opt_out_line: str = OPT_OUT_LINE,
+    phrases: list[str] | None = None,
+    signature: str | None = None,
 ) -> tuple[str | None, str, list[str]]:
     """Normalize a generated or edited message and list its warnings.
 
-    Returns (subject, body, warnings). The opt-out line is appended to an initial
-    email that lacks it.
+    Returns (subject, body, warnings). Quotes, ellipses and non-breaking spaces are fixed;
+    the opt-out line is appended to an initial email that lacks it, and the signature goes
+    on its own line of an email. Text rule violations (dashes, banned phrases, ...) are warnings.
     """
     warnings: list[str] = []
-    body = (body or "").strip()
-    subject = (subject or "").strip() or None
+    body = fix_typography(body or "").strip()
+    subject = fix_typography(subject or "").strip() or None
     if channel != "email":
         subject = None
     if not body:
@@ -263,6 +284,10 @@ def check_message(
         if step == "initial" and body and opt_out_line and _normalize(opt_out_line) not in _normalize(body):
             body = f"{body}\n\n{opt_out_line}"
             warnings.append("opt_out_added")
+        if step == "initial" and body:
+            words = word_count(body, exclude=(opt_out_line, signature or ""))
+            if not EMAIL_INITIAL_WORDS[0] <= words <= EMAIL_INITIAL_WORDS[1]:
+                warnings.append("word_count")
     if _SELF_DESCRIPTION_RE.search(body):
         warnings.append("self_description")
     links = count_links(body)
@@ -273,6 +298,10 @@ def check_message(
             warnings.append("links_in_note")
     elif links > 1:
         warnings.append("multiple_links")
+    violations = text_violations(f"{subject or ''}\n{body}", phrases if phrases is not None else banned_phrases({}))
+    warnings.extend(item for item in violations if item not in warnings)
+    if channel == "email" and body:
+        body = apply_signature(body, signature or "", opt_out_line if step == "initial" else None)
     return subject, body, warnings
 
 

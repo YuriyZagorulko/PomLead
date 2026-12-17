@@ -18,7 +18,14 @@ export function checkModel(value) {
   return alias;
 }
 
-export function buildArgs(body) {
+/** File name for extra system instructions inside the run's temporary directory. */
+export const APPEND_SYSTEM_FILE = "append-system-prompt.md";
+
+/**
+ * appendSystemFile: path of the file holding body.append_system_prompt (written by the server
+ * into the run's temporary directory); passed as --append-system-prompt-file.
+ */
+export function buildArgs(body, { appendSystemFile } = {}) {
   const model = checkModel(body.model);
   const args = [
     "-p",
@@ -34,6 +41,7 @@ export function buildArgs(body) {
   ];
   if (body.auth_mode === "api_key") args.push("--bare");
   if (body.system) args.push("--system-prompt", String(body.system));
+  if (appendSystemFile) args.push("--append-system-prompt-file", String(appendSystemFile));
   if (body.json_schema) args.push("--json-schema", JSON.stringify(body.json_schema));
   if (body.auth_mode === "api_key" && Number(body.max_budget_usd) > 0) {
     args.push("--max-budget-usd", String(Number(body.max_budget_usd)));

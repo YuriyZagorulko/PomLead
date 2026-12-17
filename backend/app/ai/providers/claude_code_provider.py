@@ -2,7 +2,8 @@
 
 The CLI runs in the internal `pomlead-claude-worker` container:
 `claude -p <prompt> --output-format json [--json-schema ...] --tools "" --permission-mode dontAsk`
-in an empty temporary directory. This module sends the request and parses the CLI's JSON result.
+in an empty temporary directory. Extra system instructions (append_system_prompt) are written to a
+file in that directory and passed with --append-system-prompt-file. This module sends the request and parses the CLI's JSON result.
 
 Auth modes:
 - "oauth_token" (default): the worker uses CLAUDE_CODE_OAUTH_TOKEN from its environment
@@ -152,6 +153,7 @@ class ClaudeCodeProvider:
         body: dict[str, Any] = {
             "prompt": prompt,
             "system": options.system or None,
+            "append_system_prompt": options.append_system or None,
             "json_schema": options.json_schema,
             "model": claude_model(options.model),
             "auth_mode": self.settings.auth_mode,
