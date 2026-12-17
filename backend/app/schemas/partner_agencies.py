@@ -426,6 +426,18 @@ class PartnerSettingsIn(BaseModel):
     # Empty string = the sender name from Our offer.
     signature: str | None = Field(default=None, max_length=128)
     banned_phrases: list[str] | None = Field(default=None, max_length=200)
+    # Days after an email until the next follow-up: {"follow_up_1": 5, "follow_up_2": 7}.
+    follow_up_intervals: dict[Literal["follow_up_1", "follow_up_2"], int] | None = None
+
+    @field_validator("follow_up_intervals")
+    @classmethod
+    def _intervals(cls, value):
+        if value is None:
+            return None
+        for step, days in value.items():
+            if not 1 <= days <= 90:
+                raise ValueError(f"{step}: the interval must be 1 to 90 days")
+        return value
 
     @field_validator("banned_phrases")
     @classmethod
@@ -531,6 +543,7 @@ class PartnerSettingsOut(BaseModel):
     humanize_models: dict[str, str]
     signature: str
     banned_phrases: list[str]
+    follow_up_intervals: dict[str, int]
     defaults: dict
 
 
@@ -588,6 +601,13 @@ class ProviderModels(BaseModel):
     configuration_model: str | None
     models: list[dict[str, str]]
     error: str | None = None
+
+
+class MarkSentIn(BaseModel):
+    # When it was sent; empty = now.
+    sent_at: datetime | None = None
+    # The mailbox the email was sent from (email only).
+    from_address: str | None = Field(default=None, max_length=320)
 
 
 class MessageEditIn(BaseModel):

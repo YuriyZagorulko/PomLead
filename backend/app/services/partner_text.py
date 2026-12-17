@@ -77,7 +77,13 @@ _SIGN_OFF_ANYWHERE_RE = re.compile(
     re.IGNORECASE,
 )
 
+SUBJECT_RULE = (
+    "2 to 5 plain words, no jargon (never white-label, white label or referral), never our company name, no clickbait"
+)
+SUBJECT_JARGON = ("white-label", "white label", "whitelabel", "referral", "referrals")
+
 VIOLATION_LABELS = {
+    "subject_terms": "Subject uses partnership jargon (white-label, referral) or our company name",
     "dashes": "Contains a long or medium dash (— or –)",
     "sign_off": "Contains a formal closing (Best regards, Cheers, Thanks in advance…)",
     "emoji": "Contains emoji",
@@ -130,6 +136,17 @@ def first_line_problems(body: str, max_words: int = 20) -> bool:
         or bool(_FIRST_LINE_BANNED_RE.search(sentence))
         or bool(re.search(r'"[^"]{3,}"', sentence))
     )
+
+
+def subject_problems(subject: str | None, company_name: str | None) -> bool:
+    """True when the subject uses partnership jargon or our company name."""
+    text = (subject or "").lower()
+    if not text:
+        return False
+    if any(re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", text) for term in SUBJECT_JARGON):
+        return True
+    name = (company_name or "").strip().lower()
+    return bool(name) and bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text))
 
 
 def fix_typography(text: str | None) -> str:

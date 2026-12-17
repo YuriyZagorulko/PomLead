@@ -81,6 +81,7 @@ export default function PartnerOutreachSettingsPage() {
           humanize_models: settings.humanize_models,
           signature: settings.signature,
           banned_phrases: parseBannedPhrases(banned),
+          follow_up_intervals: settings.follow_up_intervals,
         }),
       });
       apply(saved);
@@ -125,6 +126,16 @@ export default function PartnerOutreachSettingsPage() {
               onChange={(e) => set("generation_concurrency", Math.max(1, Math.min(8, Number(e.target.value) || 1)))} />
             <span className="field-hint">How many agencies are generated at the same time (1–8). Default 2.</span>
           </label>
+          {(["follow_up_1", "follow_up_2"] as const).map((step) => (
+            <label key={step} className="form-field">
+              {step === "follow_up_1" ? "Follow-up 1 after (days)" : "Follow-up 2 after follow-up 1 (days)"}
+              <input className="input-control" type="number" min={1} max={90} value={settings.follow_up_intervals[step] ?? defaults.follow_up_intervals[step]}
+                onChange={(e) => set("follow_up_intervals", { ...settings.follow_up_intervals, [step]: Math.max(1, Math.min(90, Number(e.target.value) || 1)) })} />
+              <span className="field-hint">
+                When an email is marked as sent, the agency&apos;s next action date is set this many days later. Default {defaults.follow_up_intervals[step]}.
+              </span>
+            </label>
+          ))}
           <label className="form-field">
             Restricted email countries
             <input className="input-control" value={restricted} onChange={(e) => setRestricted(e.target.value.toUpperCase())} />
@@ -199,7 +210,7 @@ export default function PartnerOutreachSettingsPage() {
               onChange={(e) => set("humanize_models", { ...settings.humanize_models, claude_code: e.target.value })}>
               {CLAUDE_MODELS.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
-            <span className="field-hint">Default haiku.</span>
+            <span className="field-hint">Default sonnet.</span>
           </label>
           <label className="form-field">
             Humanize model · Cursor

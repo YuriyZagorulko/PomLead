@@ -395,10 +395,26 @@ export const WARNING_LABELS: Record<string, string> = {
   sign_off: "Contains a formal closing (Best regards, Cheers, Thanks in advance…)",
   emoji: "Contains emoji",
   markdown: "Contains markdown, bold text or a list",
+  subject_terms: "Subject uses partnership jargon (white-label, referral) or our company name",
   first_line: "First line should be one sentence of at most 20 words, a reaction to a detail; no retelling, quotes, “works because” or “stands out because”",
 };
 
 const BANNED_PREFIX = "banned_phrase:";
+
+/** A Date as the value of <input type="datetime-local"> in the browser's timezone. */
+export function toDateTimeLocal(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Body for POST /messages/{id}/mark-sent; null when the form is not complete. */
+export function markSentPayload(channel: string, localDateTime: string, fromAddress: string): { sent_at: string; from_address: string | null } | null {
+  const when = new Date(localDateTime);
+  if (!localDateTime || Number.isNaN(when.getTime())) return null;
+  const from = fromAddress.trim();
+  if (channel === "email" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(from)) return null;
+  return { sent_at: when.toISOString(), from_address: channel === "email" ? from : null };
+}
 
 /** Readable text for a warning code; banned phrases carry the phrase: "banned_phrase:leverage". */
 export function warningLabel(warning: string): string {

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.country_timezones import COUNTRY_TIMEZONES, default_timezone
 from app.core.partner_enums import (
+    DEFAULT_FOLLOW_UP_INTERVALS,
     CONTACT_ROLES,
     DEFAULT_RESTRICTED_EMAIL_COUNTRIES,
     EMAIL_STATUSES,
@@ -57,14 +58,16 @@ SETTINGS_DEFAULTS: dict = {
     "default_models": {},
     # Empty list = the built-in formats (white_label, referral); see partner_offers.
     "partnership_models": [],
-    # Humanize pass (partner_humanize): on by default; Claude Code uses haiku, an empty Cursor
+    # Humanize pass (partner_humanize): on by default; Claude Code uses sonnet, an empty Cursor
     # model means the generation model.
     "humanize_enabled": True,
-    "humanize_models": {"claude_code": "haiku", "cursor": ""},
+    "humanize_models": {"claude_code": "sonnet", "cursor": ""},
     # Empty = the sender name from "offer".
     "signature": "",
     # None = the built-in list (partner_text.DEFAULT_BANNED_PHRASES).
     "banned_phrases": None,
+    # Days after an email until the next follow-up: initial → follow_up_1, follow_up_1 → follow_up_2.
+    "follow_up_intervals": dict(DEFAULT_FOLLOW_UP_INTERVALS),
 }
 
 

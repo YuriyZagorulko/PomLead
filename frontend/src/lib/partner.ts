@@ -184,7 +184,10 @@ export type PartnerSettings = {
   /** Empty = the sender name. */
   signature: string;
   banned_phrases: string[];
+  /** Days after an email until the next follow-up. */
+  follow_up_intervals: Record<string, number>;
   defaults: {
+    follow_up_intervals: Record<string, number>;
     humanize_models: Record<string, string>;
     banned_phrases: string[];
     partnership_models: PartnershipModel[];

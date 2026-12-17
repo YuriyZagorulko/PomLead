@@ -1015,6 +1015,7 @@ textarea.tall { min-height: 140px; }
 .version-switch { display: inline-flex; gap: 0.3rem; margin-bottom: 0.4rem; }
 .message-original { opacity: 0.8; border-left: 2px solid var(--surface-2); padding-left: 0.6rem; }
 .toggle-field { flex-direction: row; align-items: center; gap: 0.5rem; }
+.mark-sent-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem; margin-top: 0.5rem; padding: 0.6rem; border: 1px solid var(--surface-2); border-radius: 8px; }
 .message-editor { width: 100%; font-size: 0.9rem; line-height: 1.5; }
 .message-actions { margin-top: 0.5rem; }
 .warning-list { margin: 0.4rem 0 0; padding-left: 1.1rem; font-size: 0.82rem; color: #e6c07b; }

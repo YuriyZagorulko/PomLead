@@ -15,12 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from app.ai.providers.base import AgentProvider, GenerateOptions
-from app.services.partner_text import fix_typography, rules_text, word_count
+from app.services.partner_text import SUBJECT_RULE, fix_typography, rules_text, word_count
 
 SKILL_PATH = Path(__file__).resolve().parent.parent / "prompts" / "humanizer" / "SKILL.md"
 
 # Claude Code default for the pass; an empty Cursor value means the generation model.
-DEFAULT_HUMANIZE_MODELS: dict[str, str] = {"claude_code": "haiku", "cursor": ""}
+# sonnet, not haiku: haiku changed facts and numbers in real drafts.
+DEFAULT_HUMANIZE_MODELS: dict[str, str] = {"claude_code": "sonnet", "cursor": ""}
 
 SYSTEM = (
     "You edit B2B outreach messages written to marketing and design agencies, so they read like one person "
@@ -37,7 +38,7 @@ def skill_text() -> str:
 
 
 def humanize_model(config: dict, kind: str, generation_model: str | None) -> str | None:
-    """The pass's model: the setting for this provider, else the default (haiku for Claude Code),
+    """The pass's model: the setting for this provider, else the default (sonnet for Claude Code),
     else the model the draft was generated with."""
     models = {**DEFAULT_HUMANIZE_MODELS, **(config.get("humanize_models") or {})}
     return (models.get(kind) or "").strip() or generation_model
@@ -88,7 +89,7 @@ def build_request(
     if channel == "email" and step == "initial" and opt_out_line:
         keep.append(f"the last line, exactly: {opt_out_line}")
     if channel == "email":
-        keep.append("the subject's idea in 2 to 5 words")
+        keep.append(f"the subject's idea; the subject must follow: {SUBJECT_RULE}")
     rules: list[str] = ['The greeting is "Hi <first name>," with a comma ("Hi there," without a name).']
     if channel == "email" and step == "initial":
         from app.services.partner_prompt import FIRST_LINE_RULE

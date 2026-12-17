@@ -51,6 +51,16 @@ ACTIVITY_TYPES = (
     "partnership_change",
 )
 
+# Outreach stages in order: marking a message as sent only moves an agency forward along these,
+# never back (e.g. not from "replied" to "contacted").
+SEQUENCE_STAGES = ("new", "researched", "contacted", "follow_up_1_sent", "follow_up_2_sent")
+# The stage a sent message implies, by sequence step.
+STEP_STAGES = {"initial": "contacted", "follow_up_1": "follow_up_1_sent", "follow_up_2": "follow_up_2_sent"}
+# Activity type for a sent message, by channel.
+SENT_ACTIVITY = {"email": "email_sent", "linkedin_note": "linkedin_request_sent", "linkedin_dm": "linkedin_message_sent"}
+# Days from one email to the next step of the sequence (Settings → Partner Outreach).
+DEFAULT_FOLLOW_UP_INTERVALS = {"follow_up_1": 5, "follow_up_2": 7}
+
 # Activities a user may log by hand from the card, and the stage each one implies.
 MANUAL_EVENT_STAGES: dict[str, str | None] = {
     "note": None,

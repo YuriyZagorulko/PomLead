@@ -18,6 +18,7 @@ from app.schemas.partner_agencies import (
     GenerateIn,
     GeneratePreviewIn,
     JobOut,
+    MarkSentIn,
     MessageEditIn,
     MessageIds,
     MessageOut,
@@ -28,6 +29,7 @@ from app.schemas.partner_agencies import (
 )
 from app.services import partner_agencies as agencies
 from app.services import partner_generation as gen
+from app.core.partner_enums import DEFAULT_FOLLOW_UP_INTERVALS
 from app.services import partner_offers as offers
 from app.services.partner_humanize import DEFAULT_HUMANIZE_MODELS, humanize_enabled
 from app.services.partner_text import DEFAULT_BANNED_PHRASES, banned_phrases
@@ -67,7 +69,9 @@ def _settings_out(config: dict) -> PartnerSettingsOut:
         humanize_models={**DEFAULT_HUMANIZE_MODELS, **(config.get("humanize_models") or {})},
         signature=config.get("signature") or "",
         banned_phrases=banned_phrases(config),
+        follow_up_intervals={**DEFAULT_FOLLOW_UP_INTERVALS, **(config.get("follow_up_intervals") or {})},
         defaults={
+            "follow_up_intervals": DEFAULT_FOLLOW_UP_INTERVALS,
             "humanize_models": DEFAULT_HUMANIZE_MODELS,
             "banned_phrases": DEFAULT_BANNED_PHRASES,
             "partnership_models": offers.default_models(),
@@ -301,6 +305,18 @@ async def bulk_delete(body: MessageIds, session: AsyncSession = Depends(get_db))
 async def edit_message(message_id: int, body: MessageEditIn, session: AsyncSession = Depends(get_db)) -> MessageOut:
     def work(sync):
         message = gen.edit_message(sync, gen.get_message(sync, message_id), body.subject, body.body)
+        names = {message.contact.id: message.contact.full_name} if message.contact else {}
+        return agencies.message_out(message, names)
+
+    return await session.run_sync(work)
+
+
+@router.post("/messages/{message_id}/mark-sent", response_model=MessageOut)
+async def mark_message_sent(message_id: int, body: MarkSentIn, session: AsyncSession = Depends(get_db)) -> MessageOut:
+    """Record a message the user sent by hand. Nothing is sent from here."""
+
+    def work(sync):
+        message = gen.mark_sent_manually(sync, gen.get_message(sync, message_id), body.sent_at, body.from_address)
         names = {message.contact.id: message.contact.full_name} if message.contact else {}
         return agencies.message_out(message, names)
 

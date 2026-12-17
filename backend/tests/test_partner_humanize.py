@@ -102,15 +102,15 @@ def test_generation_prompt_carries_the_hard_rules_and_custom_banned_list():
 # ---------------------------------------------------------------- the Humanize call for both providers
 
 
-def test_claude_code_humanize_request_appends_the_skill_and_uses_haiku():
+def test_claude_code_humanize_request_appends_the_skill_and_uses_sonnet():
     system, user, skill = hz.build_request(
         {}, channel="email", step="initial", subject="Quick idea", body="Hi Ann,\n\nPitch.", opt_out_line=OPT_OUT_LINE
     )
     assert skill.startswith("---\nname: humanizer") and "Humanizer" in skill
     model = hz.humanize_model({}, "claude_code", "sonnet")
-    assert model == "haiku"
+    assert model == "sonnet"
     body = ClaudeCodeProvider().build_request(user, hz.options(system, skill, model, "email", 60))
-    assert body["model"] == "haiku"
+    assert body["model"] == "sonnet"
     assert body["append_system_prompt"] == skill  # the worker writes it to a file for --append-system-prompt-file
     assert body["system"] == system and skill not in body["system"]
     assert body["json_schema"]["required"] == ["subject", "body"]
@@ -218,8 +218,8 @@ def test_job_stores_the_original_and_the_humanized_text(factory):
     assert message.original_body == PITCH
     assert "lets the photos sell" in message.body and "makes the product photos" not in message.body
     assert message.body.endswith(f"Yuri\n\n{OPT_OUT_LINE}")  # signature before the opt-out line
-    assert message.humanize_model == "haiku" and message.agent_model == "sonnet"
-    assert agent.humanize_options[0].model == "haiku" and agent.humanize_options[0].append_system == hz.skill_text()
+    assert message.humanize_model == "sonnet" and message.agent_model == "sonnet"
+    assert agent.humanize_options[0].model == "sonnet" and agent.humanize_options[0].append_system == hz.skill_text()
     assert message.generation_cost_usd == Decimal("0.0110")  # generation + Humanize
     assert not [w for w in message.warnings if w.startswith("banned_phrase") or w == "dashes"]
 
@@ -266,14 +266,14 @@ def test_humanize_that_changes_numbers_is_rejected(factory):
 async def test_settings_api_humanize_and_text_rules(async_client):
     data = (await async_client.get("/api/v1/partner-agencies/settings")).json()
     assert data["humanize_enabled"] is True
-    assert data["humanize_models"] == {"claude_code": "haiku", "cursor": ""}
+    assert data["humanize_models"] == {"claude_code": "sonnet", "cursor": ""}
     assert data["banned_phrases"] == DEFAULT_BANNED_PHRASES and data["signature"] == ""
     saved = (await async_client.put(
         "/api/v1/partner-agencies/settings",
-        json={"humanize_enabled": False, "humanize_models": {"claude_code": "sonnet", "cursor": ""},
+        json={"humanize_enabled": False, "humanize_models": {"claude_code": "opus", "cursor": ""},
               "signature": " Yuri ", "banned_phrases": ["circle back", "Circle back", "touch base"]},
     )).json()
-    assert saved["humanize_enabled"] is False and saved["humanize_models"]["claude_code"] == "sonnet"
+    assert saved["humanize_enabled"] is False and saved["humanize_models"]["claude_code"] == "opus"
     assert saved["signature"] == "Yuri" and saved["banned_phrases"] == ["circle back", "touch base"]
     bad = await async_client.put("/api/v1/partner-agencies/settings", json={"humanize_models": {"claude_code": "gpt-4"}})
     assert bad.status_code == 422
@@ -327,3 +327,22 @@ def test_initial_email_rules_keep_the_offer_short():
     assert "works because" in rules and "at most 20 words" in rules
     system, user, _ = hz.build_request({}, channel="email", step="initial", subject="S", body="Hi Ann,\n\nX", opt_out_line=OPT_OUT_LINE)
     assert "at most 20 words" in user and "only the commission percentage" in user and '"Hi <first name>,"' in user
+
+
+def test_subject_rules_reject_jargon_and_our_name():
+    from app.services.partner_text import subject_problems
+
+    assert subject_problems("Referral or white-label development", "Pomvix")
+    assert subject_problems("White label builds", "Pomvix")
+    assert subject_problems("Pomvix for your designs", "Pomvix")
+    assert not subject_problems("Development for Daasign projects", "Pomvix")
+    _, _, warnings = check_message(channel="email", step="follow_up_1", subject="Referral or white-label development",
+                                   body="Hi Ann,\n\nNudge.", company_name="Pomvix")
+    assert "subject_terms" in warnings
+    _, _, warnings = check_message(channel="email", step="follow_up_1", subject="Builds", body="Hi Ann,\n\nNudge.")
+    assert "subject_length" in warnings  # 2 to 5 words
+    from app.services.partner_prompt import DEFAULT_CHANNEL_RULES
+
+    assert "never white-label" in DEFAULT_CHANNEL_RULES["email_initial"] and "never our company name" in DEFAULT_CHANNEL_RULES["email_follow_up_1"]
+    _, user, _ = hz.build_request({}, channel="email", step="initial", subject="S", body="Hi Ann,\n\nX", opt_out_line=OPT_OUT_LINE)
+    assert "never white-label" in user

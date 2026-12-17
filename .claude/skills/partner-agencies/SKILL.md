@@ -76,6 +76,7 @@ Pomvix — студия веб-разработки. Стек: React, Next.js, T
   3. follow-up 2 — ещё примерно через 7 дней;
   4. затем пауза на 2–3 месяца.
 - **Объём:** качество важнее количества — 15–20 писем в день, и в каждом первая строка про конкретное агентство.
+- **Ручная отправка:** первые письма пользователь отправляет сам со своей почты. Кнопка «Mark as sent manually» у черновика или утверждённого сообщения (email и LinkedIn) записывает дату и, для email, адрес отправителя (`sender_mailbox`); сообщение → `sent`, событие в ленте (`email_sent` / `linkedin_request_sent` / `linkedin_message_sent`, `payload.manual = true`), стадия двигается только вперёд (initial → contacted, follow-up 1 → follow_up_1_sent, follow-up 2 → follow_up_2_sent), `last_contacted_at` обновляется. Для email `next_action_at` = дата отправки + интервал из настроек (`follow_up_intervals`: follow-up 1 через 5 дней, follow-up 2 ещё через 7). Ничего не отправляется из PomLead — `gen.mark_sent_manually`, `POST /messages/{id}/mark-sent`.
 - **Адресат:** если у контакта нет личного email, письмо уходит на общий адрес агентства (`general_email`) с обращением к контакту по имени.
 
 **Правила текстов** (заложены в промпт):
@@ -83,6 +84,7 @@ Pomvix — студия веб-разработки. Стек: React, Next.js, T
 - Английский язык. Приветствие везде одинаковое: «Hi <Имя>,» с запятой («Hi there,» без имени); код нормализует его (`normalize_greeting`).
 - Первое письмо — целевой объём 60–90 слов, лимит 125 (предупреждение `word_count` вне 50–125), plain text.
 - Первая строка — одно предложение до 20 слов, живая реакция на конкретную деталь, которую видно в результате работы. Нельзя пересказывать агентству его же проект, бриф или позиционирование и цитировать их тексты; запрещены «works because» и «stands out because». Примеры тона: «Loved the Donna site. Following a rep's day instead of listing features is a smart way to sell SaaS.», «The Re-Ex identity looks great all the way from the app to the website.» Если в description нет детали, на которую можно честно отреагировать, — нейтральная строка и `low_personalization = true`. Код проверяет длину первого предложения, эти конструкции и кавычки (`first_line`, ведёт к перегенерации).
+- Тема письма — 2–5 простых слов, без жаргона (white-label, referral) и без названия нашей компании; плохо: «Referral or white-label development». Код проверяет (`subject_length`, `subject_terms`).
 - Тело первого письма короткое, без мелкого шрифта: каждый формат — одной короткой фразой; из условий только процент комиссии. Срок, хостинг и лицензии, возврат дизайн-запросов, NDA и non-solicit в первом письме не упоминаем: это на странице по ссылке и обсуждается после ответа.
 - Финальный вопрос — простой, «да/нет», и подходит ко всем предложенным форматам. Не просим созвон в первом сообщении.
 - Не больше одной ссылки, без вложений.
@@ -101,7 +103,7 @@ Pomvix — студия веб-разработки. Стек: React, Next.js, T
 - Текст скилла идёт как системные инструкции: Claude Code — через `--append-system-prompt-file` (worker пишет текст в файл во временной папке запуска), Cursor — вставкой в промпт после системного текста.
 - Не меняются: смысл, факты, имена, числа, условия форматов, приветствие, ссылка, строка отказа от писем. Лимиты длины сохраняются: письмо 50–125 слов, записка LinkedIn до 200 символов.
 - Код проверяет результат (`guard`): ссылки и числа те же, лимиты не нарушены. Если нет — остаётся исходный черновик с предупреждением `humanize_rejected`. Если вызов упал — исходный черновик и `humanize_failed`.
-- Модель прохода — отдельная настройка: Claude Code по умолчанию haiku; для Cursor пусто = модель генерации. Проход включается и выключается в Settings → Partner Outreach, по умолчанию включён.
+- Модель прохода — отдельная настройка: Claude Code по умолчанию sonnet (haiku искажал факты и менял числа); для Cursor пусто = модель генерации. Проход включается и выключается в Settings → Partner Outreach, по умолчанию включён.
 - Сохраняются оба варианта: `original_subject` / `original_body` (до прохода) и итоговый текст; в Review drafts у карточки переключатель «After Humanize / Before (original)». Стоимость прохода входит в `generation_cost_usd`.
 
 **Жёсткие правила текста** (и в системном промпте генерации и прохода, и в проверке кодом после):
@@ -113,7 +115,7 @@ Pomvix — студия веб-разработки. Стек: React, Next.js, T
 **Проверка после генерации** (обычный код, без агента; порядок: генерация → исправление типографики → Humanize → проверка):
 - кавычки, многоточие и неразрывные пробелы исправляются автоматически (и при ручной правке черновика);
 - если остались тире, запрещённые фразы, прощания, эмодзи или markdown — одна автоматическая перегенерация (генерация и Humanize заново, в промпт добавляется, какие правила нарушены);
-- если нарушения остались и после неё — черновик с предупреждением, какое именно правило нарушено (`dashes`, `banned_phrase:<фраза>`, `sign_off`, `emoji`, `markdown`, `first_line`). Эти предупреждения не блокируют approve.
+- если нарушения остались и после неё — черновик с предупреждением, какое именно правило нарушено (`dashes`, `banned_phrase:<фраза>`, `sign_off`, `emoji`, `markdown`, `first_line`, `subject_terms`). Эти предупреждения не блокируют approve.
 - Отдельно, без перегенерации: `word_count` — первое письмо вне 50–125 слов.
 
 ## Обязательные ограничения (не нарушать)
@@ -186,7 +188,7 @@ Pomvix — студия веб-разработки. Стек: React, Next.js, T
 - Cursor — контейнер `pomlead-cursor-worker`, провайдер `cursor_provider.py`.
 - Конфигурации агентов (ключи шифруются Fernet, [core/secrets.py](../../../backend/app/core/secrets.py)) — Settings → AI Agents.
 
-**Настройки Partner Outreach** — страница [frontend/src/app/settings/partner-outreach/page.tsx](../../../frontend/src/app/settings/partner-outreach/page.tsx); ключи `config`: `restricted_email_countries`, `default_provider`, `generation_concurrency`, `offer`, `prompt_template`, `general_rules`, `channel_rules`, `opt_out_line`, `default_models`, `partnership_models`, `humanize_enabled` (по умолчанию true), `humanize_models` (`{"claude_code": "haiku", "cursor": ""}`), `signature` (пусто = Sender name), `banned_phrases` (нет ключа = список по умолчанию). Пустое значение = встроенное по умолчанию.
+**Настройки Partner Outreach** — страница [frontend/src/app/settings/partner-outreach/page.tsx](../../../frontend/src/app/settings/partner-outreach/page.tsx); ключи `config`: `restricted_email_countries`, `default_provider`, `generation_concurrency`, `offer`, `prompt_template`, `general_rules`, `channel_rules`, `opt_out_line`, `default_models`, `partnership_models`, `humanize_enabled` (по умолчанию true), `humanize_models` (`{"claude_code": "sonnet", "cursor": ""}`), `signature` (пусто = Sender name), `banned_phrases` (нет ключа = список по умолчанию), `follow_up_intervals` (`{"follow_up_1": 5, "follow_up_2": 7}` дней). Пустое значение = встроенное по умолчанию.
 
 **Фронтенд:**
 - Страницы: [partner-agencies/page.tsx](../../../frontend/src/app/partner-agencies/page.tsx) (таблица, фильтры, массовые действия), [partner-agencies/[id]/page.tsx](../../../frontend/src/app/partner-agencies/[id]/page.tsx) (карточка, контакты, сообщения, лента), [partner-agencies/drafts/page.tsx](../../../frontend/src/app/partner-agencies/drafts/page.tsx) (Review drafts).

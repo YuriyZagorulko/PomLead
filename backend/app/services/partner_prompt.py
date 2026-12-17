@@ -13,11 +13,13 @@ from typing import Any
 
 from app.services.partner_offers import partnership_block
 from app.services.partner_text import (
+    SUBJECT_RULE,
     VIOLATION_LABELS,
     apply_signature,
     banned_phrases,
     first_line_problems,
     fix_typography,
+    subject_problems,
     normalize_greeting,
     rules_text,
     text_violations,
@@ -68,14 +70,14 @@ DEFAULT_CHANNEL_RULES: dict[str, str] = {
 - End with one simple yes/no question that fits every format you mentioned, not only one of them, e.g. "Would any of this be useful for your projects?". Do not ask for a call.
 - At most one link, no attachments.
 - The last line must be exactly: {OPT_OUT_LINE}
-- subject: 2 to 5 words, no clickbait.""",
-    "email_follow_up_1": """\
+- subject: {SUBJECT_RULE}. Good: "Development for your designs". Bad: "Referral or white-label development".""",
+    "email_follow_up_1": f"""\
 - 1 or 2 sentences. A light nudge in the same thread; do not repeat the main pitch.
-- subject: reuse the initial subject idea in 2 to 5 words (it will be sent as a reply).""",
-    "email_follow_up_2": """\
+- subject: reuse the initial subject idea (it will be sent as a reply): {SUBJECT_RULE}.""",
+    "email_follow_up_2": f"""\
 - The last email of the sequence: offer something useful (a short work example or a short video walkthrough) and close politely.
 - 2 to 4 sentences. At most one link.
-- subject: 2 to 5 words (it will be sent as a reply).""",
+- subject: {SUBJECT_RULE} (it will be sent as a reply).""",
     "linkedin_note": f"""\
 - A LinkedIn connection request note: at most {LINKEDIN_NOTE_LIMIT} characters including spaces.
 - A reason to connect plus one line about who we are. No pitch for services, no links.
@@ -142,6 +144,10 @@ _SELF_DESCRIPTION_RE = re.compile(
     r"(?:our|my) (?:small )?team|we(?:'re| are) a (?:small )?team|(?:web |dev |development |engineering )team)\b",
     re.IGNORECASE,
 )
+
+
+def company_name(config: dict) -> str:
+    return ((config.get("offer") or {}).get("company_name") or DEFAULT_OFFER["company_name"]).strip()
 
 
 def rules_key(channel: str, step: str) -> str:
@@ -274,6 +280,7 @@ def check_message(
     opt_out_line: str = OPT_OUT_LINE,
     phrases: list[str] | None = None,
     signature: str | None = None,
+    company_name: str | None = None,
 ) -> tuple[str | None, str, list[str]]:
     """Normalize a generated or edited message and list its warnings.
 
@@ -291,8 +298,10 @@ def check_message(
     if channel == "email":
         if not subject:
             warnings.append("missing_subject")
-        elif not 1 <= len(subject.split()) <= 6:
+        elif not 2 <= len(subject.split()) <= 5:
             warnings.append("subject_length")
+        if subject and subject_problems(subject, company_name):
+            warnings.append("subject_terms")
         if step == "initial" and body and opt_out_line and _normalize(opt_out_line) not in _normalize(body):
             body = f"{body}\n\n{opt_out_line}"
             warnings.append("opt_out_added")

@@ -204,3 +204,14 @@ test("warning labels name the banned phrase and the Humanize outcome", () => {
 test("banned phrases from the textarea are trimmed and deduplicated", () => {
   assert.deepEqual(logic.parseBannedPhrases("  leverage \nLeverage\n\nI hope  you're well\n"), ["leverage", "I hope you're well"]);
 });
+
+test("mark-sent payload needs a date, and a sender address for email", () => {
+  const local = logic.toDateTimeLocal(new Date(2026, 11, 17, 9, 5));
+  assert.equal(local, "2026-12-17T09:05");
+  const email = logic.markSentPayload("email", local, " yuri@example.com ");
+  assert.equal(email.from_address, "yuri@example.com");
+  assert.equal(new Date(email.sent_at).getTime(), new Date(2026, 11, 17, 9, 5).getTime());
+  assert.equal(logic.markSentPayload("email", local, "nope"), null);
+  assert.equal(logic.markSentPayload("email", "", "yuri@example.com"), null);
+  assert.equal(logic.markSentPayload("linkedin_note", local, "").from_address, null);
+});

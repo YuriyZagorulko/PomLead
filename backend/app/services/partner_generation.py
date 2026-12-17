@@ -24,14 +24,23 @@ from app.ai.providers.claude_code_provider import build_claude_code_provider, cl
 from app.ai.providers.cursor_provider import build_cursor_provider
 from app.ai.providers.errors import AIProviderError
 from app.core.ai_enums import AIProviderKind
-from app.core.partner_enums import AGENT_PROVIDERS, CHANNELS, SEQUENCE_STEPS, model_slot
+from app.core.partner_enums import (
+    AGENT_PROVIDERS,
+    CHANNELS,
+    DEFAULT_FOLLOW_UP_INTERVALS,
+    SENT_ACTIVITY,
+    SEQUENCE_STAGES,
+    SEQUENCE_STEPS,
+    STEP_STAGES,
+    model_slot,
+)
 from app.core.secrets import decrypt_secrets
 from app.models.ai import AIProviderConfiguration, AIProviderSetting
 from app.models.partner_agencies import AgencyContact, OutreachMessage, PartnerAgency, PartnerGenerationJob
 from app.services import partner_agencies as agencies
 from app.services.partner_offers import check_offer_mode, emphasis_keys, forced_lead
 from app.services.partner_humanize import humanize, humanize_enabled, humanize_model
-from app.services.partner_prompt import OPT_OUT_LINE, build_prompt, check_message, is_blocking, message_schema
+from app.services.partner_prompt import OPT_OUT_LINE, build_prompt, check_message, company_name, is_blocking, message_schema
 from app.services.partner_text import banned_phrases, describe, fix_typography, is_violation, signature_for
 
 log = logging.getLogger(__name__)
@@ -642,6 +651,7 @@ def _finish(
         opt_out_line=opt_out,
         phrases=banned_phrases(config),
         signature=signature_for(config),
+        company_name=company_name(config),
     )
     draft.warnings = [*warnings, *extra]
     return draft
@@ -842,6 +852,7 @@ def edit_message(session: Session, message: OutreachMessage, subject: str | None
         opt_out_line=opt_out,
         phrases=banned_phrases(config),
         signature=signature_for(config),
+        company_name=company_name(config),
     )
     message.subject = new_subject
     message.body = new_body
@@ -860,6 +871,79 @@ def approve(session: Session, message: OutreachMessage) -> None:
     if is_blocking(message.warnings):
         raise HTTPException(status_code=422, detail="Fix the draft first: " + ", ".join(sorted(set(message.warnings))))
     message.status = "approved"
+
+
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MANUAL_SENT_STATUSES = frozenset({"draft", "approved"})
+
+
+def follow_up_interval(config: dict, step: str) -> int:
+    intervals = {**DEFAULT_FOLLOW_UP_INTERVALS, **(config.get("follow_up_intervals") or {})}
+    return int(intervals[step])
+
+
+def mark_sent_manually(
+    session: Session, message: OutreachMessage, sent_at: datetime | None, from_address: str | None
+) -> OutreachMessage:
+    """Record a message the user sent by hand (own mailbox or LinkedIn).
+
+    The message becomes "sent" with the date and, for email, the sender address. The agency
+    moves forward to the stage of this step (never back), last_contacted_at is updated, and an
+    email sets next_action_at to the date of the next follow-up from the interval settings.
+    """
+    if message.status not in MANUAL_SENT_STATUSES:
+        raise HTTPException(status_code=409, detail=f"A {message.status} message cannot be marked as sent")
+    now = _now()
+    sent_at = sent_at or now
+    if sent_at.tzinfo is None:
+        sent_at = sent_at.replace(tzinfo=timezone.utc)
+    if sent_at > now + timedelta(minutes=5):
+        raise HTTPException(status_code=422, detail="The sending date cannot be in the future")
+    sender = (from_address or "").strip()
+    if message.channel == "email":
+        if not EMAIL_RE.fullmatch(sender):
+            raise HTTPException(status_code=422, detail="Enter the address the email was sent from")
+    else:
+        sender = ""
+    agency = message.agency
+    config = generation_config(session)
+    recipient = agencies.email_recipient(agency, message.contact)[0] if message.channel == "email" else None
+
+    message.status = "sent"
+    message.sent_at = sent_at
+    message.sender_mailbox = sender or None
+    message.error = None
+    agencies.add_activity(
+        session,
+        agency,
+        SENT_ACTIVITY[message.channel],
+        message.subject,
+        contact_id=message.contact_id,
+        payload={
+            "message_id": message.id,
+            "step": message.sequence_step,
+            "manual": True,
+            "sent_at": sent_at.isoformat(),
+            **({"from": sender, "to": recipient} if message.channel == "email" else {}),
+        },
+    )
+    target = STEP_STAGES.get(message.sequence_step)
+    if (
+        target
+        and agency.stage in SEQUENCE_STAGES
+        and SEQUENCE_STAGES.index(agency.stage) < SEQUENCE_STAGES.index(target)
+    ):
+        agencies.change_stage(session, agency, target, source="manual_send", contact_id=message.contact_id)
+    last = agency.last_contacted_at
+    if last is not None and last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    if last is None or sent_at > last:
+        agency.last_contacted_at = sent_at
+    next_step = {"initial": "follow_up_1", "follow_up_1": "follow_up_2"}.get(message.sequence_step)
+    if message.channel == "email" and next_step:
+        agency.next_action_at = sent_at + timedelta(days=follow_up_interval(config, next_step))
+    session.flush()
+    return message
 
 
 def bulk_approve(session: Session, ids: list[int]) -> dict:

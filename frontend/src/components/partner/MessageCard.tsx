@@ -12,6 +12,8 @@ import {
   PROVIDER_LABELS,
   STEP_LABELS,
   formatDate,
+  markSentPayload,
+  toDateTimeLocal,
   partnershipLabel,
   recipientLabel,
   warningLabel,
@@ -31,6 +33,7 @@ type Props = {
 };
 
 const EDITABLE = ["draft", "approved"];
+const LAST_FROM_KEY = "pomlead.partner.lastFromAddress";
 
 export function MessageCard({ message, agency, selectable, selected, onSelect, onChanged, onError, onNotice, partnershipModels }: Props) {
   const [editing, setEditing] = useState(false);
@@ -38,6 +41,9 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
   const [body, setBody] = useState(message.body);
   const [busy, setBusy] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [marking, setMarking] = useState(false);
+  const [sentAt, setSentAt] = useState("");
+  const [fromAddress, setFromAddress] = useState("");
   const [regenJob, setRegenJob] = useState<GenerationJob | null>(null);
   const { job } = useJobPoll(regenJob, (finished) => {
     setRegenJob(null);
@@ -89,6 +95,25 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
     });
   }
 
+  function openMarkSent() {
+    setSentAt(toDateTimeLocal(new Date()));
+    setFromAddress(window.localStorage.getItem(LAST_FROM_KEY) || "");
+    setMarking(true);
+  }
+
+  function markSent() {
+    const payload = markSentPayload(message.channel, sentAt, fromAddress);
+    if (!payload) {
+      onError(message.channel === "email" ? "Enter the date and the address you sent it from." : "Enter the date.");
+      return;
+    }
+    act(async () => {
+      await apiFetch(`${PARTNER_API}/messages/${message.id}/mark-sent`, { method: "POST", body: JSON.stringify(payload) });
+      if (payload.from_address) window.localStorage.setItem(LAST_FROM_KEY, payload.from_address);
+      setMarking(false);
+    }, "Marked as sent.");
+  }
+
   async function copy() {
     const text = message.channel === "email" && message.subject ? `${message.subject}\n\n${message.body}` : message.body;
     try {
@@ -134,6 +159,7 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
         <span className="activity-time">
           {message.agent_provider ? `${PROVIDER_LABELS[message.agent_provider] || message.agent_provider} · ` : ""}
           {message.generation_cost_usd ? `$${message.generation_cost_usd.toFixed(4)} · ` : ""}
+          {message.status === "sent" && message.sender_mailbox ? `from ${message.sender_mailbox} · ` : ""}
           {formatDate(message.sent_at || message.updated_at || message.created_at, true)}
         </span>
       </div>
@@ -189,6 +215,28 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
       {message.personalization_note ? <div className="cell-sub">Agent: {message.personalization_note}</div> : null}
       {message.error ? <div className="field-error">{message.error}</div> : null}
       {regenerating ? <div className="field-hint">Regenerating… ({job?.status})</div> : null}
+      {marking ? (
+        <div className="mark-sent-form">
+          <label className="form-field">
+            Sent at
+            <input className="input-control" type="datetime-local" value={sentAt} max={toDateTimeLocal(new Date())} onChange={(e) => setSentAt(e.target.value)} />
+          </label>
+          {message.channel === "email" ? (
+            <label className="form-field">
+              Sent from
+              <input className="input-control" type="email" placeholder="you@yourdomain.com" value={fromAddress} onChange={(e) => setFromAddress(e.target.value)} />
+            </label>
+          ) : null}
+          <span className="field-hint">
+            Only records what you sent yourself; nothing is sent from PomLead. The agency moves to the next stage
+            {message.channel === "email" && message.sequence_step !== "follow_up_2" ? " and the next follow-up date is set from the intervals in settings" : ""}.
+          </span>
+          <div className="row-actions">
+            <button type="button" className="btn btn-xs" disabled={busy} onClick={markSent}>Save as sent</button>
+            <button type="button" className="btn secondary btn-xs" onClick={() => setMarking(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="row-actions message-actions">
         {editing ? (
@@ -225,6 +273,11 @@ export function MessageCard({ message, agency, selectable, selected, onSelect, o
               </button>
             ) : null}
             <button type="button" className="btn secondary btn-xs" onClick={copy}>Copy</button>
+            {editable && !marking ? (
+              <button type="button" className="btn secondary btn-xs" disabled={busy || regenerating} onClick={openMarkSent}>
+                Mark as sent manually
+              </button>
+            ) : null}
             {!["sent", "sending"].includes(message.status) ? (
               <button type="button" className="btn secondary btn-xs danger-text" disabled={busy} onClick={() => act(() => apiFetch(`${PARTNER_API}/messages/${message.id}`, { method: "DELETE" }), "Deleted.")}>
                 Delete

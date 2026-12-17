@@ -821,7 +821,8 @@ def test_disabled_format_is_left_out_and_cannot_be_chosen():
     models[1]["enabled"] = False
     config = {"partnership_models": models}
     user = _prompt(config, offer_mode="auto")
-    assert "Referral" not in user and "referral" not in user
+    assert "(key: referral)" not in user and "Commission:" not in user  # the format is not offered
+    assert "referral" not in offers.partnership_block(config, mode="auto", agency=_Agency(), channel="email", step="initial").lower()
     assert offers.emphasis_keys(config, "auto", "email") == ["white_label"]
     with pytest.raises(ValueError):
         offers.check_offer_mode(config, "referral")
