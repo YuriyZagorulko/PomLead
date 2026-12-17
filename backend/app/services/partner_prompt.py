@@ -16,7 +16,9 @@ from app.services.partner_text import (
     VIOLATION_LABELS,
     apply_signature,
     banned_phrases,
+    first_line_problems,
     fix_typography,
+    normalize_greeting,
     rules_text,
     text_violations,
     word_count,
@@ -24,7 +26,16 @@ from app.services.partner_text import (
 
 OPT_OUT_LINE = "If this isn't relevant, just reply \"no\" and I won't follow up."
 LINKEDIN_NOTE_LIMIT = 200
-EMAIL_INITIAL_WORDS = (50, 125)
+EMAIL_INITIAL_WORDS = (50, 125)  # hard limits; the prompt aims for 60 to 90
+FIRST_LINE_MAX_WORDS = 20
+
+FIRST_LINE_RULE = (
+    f"one sentence of at most {FIRST_LINE_MAX_WORDS} words: a genuine reaction to one concrete detail that can be seen in the "
+    "result of their work (how a site, identity or product looks, reads or works). Never retell the agency its own project, "
+    "brief or positioning, and never quote their texts: they know their work. Never use \"works because\" or \"stands out because\". "
+    "No generic praise. Examples of the tone (do not copy them): \"Loved the Donna site. Following a rep's day instead of listing "
+    "features is a smart way to sell SaaS.\" / \"The Re-Ex identity looks great all the way from the app to the website.\""
+)
 
 DEFAULT_OFFER: dict[str, str] = {
     "company_name": "Pomvix",
@@ -40,7 +51,7 @@ DEFAULT_OFFER: dict[str, str] = {
 
 DEFAULT_GENERAL_RULES = """\
 - Write in English.
-- Greeting: "Hi <first name>" when the contact has a name, also when the email goes to the agency's general inbox; "Hi there" when there is no named contact.
+- Greeting: "Hi <first name>," (with a comma) when the contact has a name, also when the email goes to the agency's general inbox; "Hi there," when there is no named contact.
 - Introduce us only as "a web development studio". Never call us small, solo, one-person or a team, and never mention our size.
 - Use only facts from the agency data below. Never invent projects, clients, posts or numbers.
 - If the description has few concrete details, write more neutrally and set low_personalization to true.
@@ -49,11 +60,12 @@ DEFAULT_GENERAL_RULES = """\
 
 DEFAULT_CHANNEL_RULES: dict[str, str] = {
     "email_initial": f"""\
-- 50 to 125 words, plain text.
-- First line: a concrete observation about their work: what is strong in a specific project and why. Do not retell the agency its own client or project (not "I saw your rebrand for X, a local coffee roaster"): they know their work. No generic praise.
-- Take the observation from the description. If it gives only facts about projects and no view of what is strong, do not invent one: write a neutral first line and set low_personalization to true.
-- Then: who we are and how we can work with the agency, using the formats from the partnership section in its order.
-- End with one simple yes/no question that fits every format you mentioned, not just one of them, e.g. "Would any of this be useful for your projects?". Do not ask for a call.
+- Aim for 60 to 90 words, never more than 125. Plain text.
+- First line (after the greeting): {FIRST_LINE_RULE}
+- Take the detail from the description. If it gives no detail you could honestly react to, do not invent one: write a neutral first line and set low_personalization to true.
+- Then, short: who we are and how we can work with the agency. Each format from the partnership section in one short phrase, in its order. Of the terms, mention only the commission percentage. Do not mention the duration, hosting or license exclusions, sending design requests back, NDA or non-solicit: they are on the page behind the link and are discussed after a reply.
+  Example body (do not copy it word for word): "We're Pomvix, a web development studio. We can build projects under your brand, or you can introduce a client to us and get <percent>% of what they pay us. Details: <our page for agencies>" (the percentage and the link come from the sections below)
+- End with one simple yes/no question that fits every format you mentioned, not only one of them, e.g. "Would any of this be useful for your projects?". Do not ask for a call.
 - At most one link, no attachments.
 - The last line must be exactly: {OPT_OUT_LINE}
 - subject: 2 to 5 words, no clickbait.""",
@@ -270,7 +282,7 @@ def check_message(
     on its own line of an email. Text rule violations (dashes, banned phrases, ...) are warnings.
     """
     warnings: list[str] = []
-    body = fix_typography(body or "").strip()
+    body = normalize_greeting(fix_typography(body or "").strip())
     subject = fix_typography(subject or "").strip() or None
     if channel != "email":
         subject = None
@@ -288,6 +300,8 @@ def check_message(
             words = word_count(body, exclude=(opt_out_line, signature or ""))
             if not EMAIL_INITIAL_WORDS[0] <= words <= EMAIL_INITIAL_WORDS[1]:
                 warnings.append("word_count")
+            if first_line_problems(body, FIRST_LINE_MAX_WORDS):
+                warnings.append("first_line")
     if _SELF_DESCRIPTION_RE.search(body):
         warnings.append("self_description")
     links = count_links(body)

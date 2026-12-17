@@ -33,6 +33,7 @@ DEFAULT_BANNED_PHRASES: list[str] = [
     "landscape",
     "passionate",
     "excited to",
+    "not just",
 ]
 
 MAX_BANNED_PHRASES = 200
@@ -81,8 +82,54 @@ VIOLATION_LABELS = {
     "sign_off": "Contains a formal closing (Best regards, Cheers, Thanks in advance…)",
     "emoji": "Contains emoji",
     "markdown": "Contains markdown, bold text or a list",
+    "first_line": "First line should be one sentence of at most 20 words, a reaction to a detail; no retelling, quotes, \"works because\" or \"stands out because\"",
 }
 BANNED_PREFIX = "banned_phrase:"
+
+
+_GREETING_LINE_RE = re.compile(r"^(?:hi|hello|hey|dear|hiya)\s+([^\s,.!:;]+(?:\s+[^\s,.!:;]+)?)\s*[,.!:;-]*\s*$", re.IGNORECASE)
+_GREETING_INLINE_RE = re.compile(r"^(?i:hi|hello|hey|dear|hiya)\s+([A-Z][\w'-]*|there)\s*[,.!:;-]*\s+(?=\S)")
+_FIRST_LINE_BANNED_RE = re.compile(r"\b(?:works|stands\s+out)\s+because\b", re.IGNORECASE)
+_ABBREVIATION_RE = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|St|Jr|Sr|Inc|Ltd|Co|vs|etc|e\.g|i\.e|No)\.", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'])")
+
+
+def normalize_greeting(body: str) -> str:
+    """The same greeting everywhere: "Hi <Name>," ("Hello Ann!" → "Hi Ann,"; "Hi there" → "Hi there,")."""
+    if not body:
+        return body
+    first, sep, rest = body.partition("\n")
+    match = _GREETING_LINE_RE.match(first.strip())
+    if match:
+        return f"Hi {match.group(1)},{sep}{rest}"
+    match = _GREETING_INLINE_RE.match(body)  # "Hi Ann - saw your..." in a short LinkedIn message
+    if match:
+        return f"Hi {match.group(1)}, {body[match.end():]}"
+    return body
+
+
+def first_line(body: str) -> str:
+    """The first sentence after the greeting line."""
+    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
+    if lines and _GREETING_LINE_RE.match(lines[0]):
+        lines = lines[1:]
+    if not lines:
+        return ""
+    text = _ABBREVIATION_RE.sub(lambda m: m.group(0)[:-1] + "\x00", lines[0])  # "Dr. Lime" is not a sentence end
+    return _SENTENCE_END_RE.split(text, maxsplit=1)[0].replace("\x00", ".")
+
+
+def first_line_problems(body: str, max_words: int = 20) -> bool:
+    """True when the first sentence is too long, explains why something "works because"/"stands out because",
+    or quotes the agency's own text."""
+    sentence = first_line(body)
+    if not sentence:
+        return False
+    return (
+        len(sentence.split()) > max_words
+        or bool(_FIRST_LINE_BANNED_RE.search(sentence))
+        or bool(re.search(r'"[^"]{3,}"', sentence))
+    )
 
 
 def fix_typography(text: str | None) -> str:

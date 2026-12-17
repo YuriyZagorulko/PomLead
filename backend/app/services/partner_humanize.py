@@ -54,8 +54,10 @@ def length_rule(channel: str, step: str) -> str:
     if channel == "linkedin_note":
         return f"At most {LINKEDIN_NOTE_LIMIT} characters including spaces. Do not make it longer."
     if channel == "email" and step == "initial":
-        low, high = EMAIL_INITIAL_WORDS
-        return f"{low} to {high} words, not counting the opt-out line. Keep it about as long as the draft."
+        return (
+            f"Aim for 60 to 90 words, never more than {EMAIL_INITIAL_WORDS[1]}, not counting the opt-out line. "
+            "Do not make it longer than the draft."
+        )
     return "About as long as the draft; do not add sentences."
 
 
@@ -87,6 +89,16 @@ def build_request(
         keep.append(f"the last line, exactly: {opt_out_line}")
     if channel == "email":
         keep.append("the subject's idea in 2 to 5 words")
+    rules: list[str] = ['The greeting is "Hi <first name>," with a comma ("Hi there," without a name).']
+    if channel == "email" and step == "initial":
+        from app.services.partner_prompt import FIRST_LINE_RULE
+
+        rules += [
+            f"The first line after the greeting must be {FIRST_LINE_RULE}",
+            "If the draft's first line retells their project or positioning, quotes them, or explains why something works, "
+            "rewrite it as a short reaction to the same detail; do not add new facts.",
+            "Keep the offer short: each format in one short phrase, and of the terms only the commission percentage.",
+        ]
     lines = [
         f"Rewrite this {channel.replace('_', ' ')} ({step.replace('_', ' ')}) so it sounds like the person who wrote it, "
         "using the style guide in your instructions. If it already reads well, return it unchanged.",
@@ -95,6 +107,7 @@ def build_request(
         *[f"- {item}" for item in keep],
         "Do not add facts, offers, compliments or links. Do not add a sign-off or a signature.",
         f"Length: {length_rule(channel, step)}",
+        *rules,
         "",
         rules_text(config),
         "",

@@ -395,6 +395,7 @@ export const WARNING_LABELS: Record<string, string> = {
   sign_off: "Contains a formal closing (Best regards, Cheers, Thanks in advance…)",
   emoji: "Contains emoji",
   markdown: "Contains markdown, bold text or a list",
+  first_line: "First line should be one sentence of at most 20 words, a reaction to a detail; no retelling, quotes, “works because” or “stands out because”",
 };
 
 const BANNED_PREFIX = "banned_phrase:";

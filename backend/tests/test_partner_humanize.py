@@ -78,7 +78,7 @@ def test_signature_goes_before_the_opt_out_line_on_its_own_line():
     assert apply_signature("Nudge.", "Yuri", None) == "Nudge.\n\nYuri"
     assert apply_signature("Nudge.", "", None) == "Nudge."
     _, note, _ = check_message(channel="linkedin_note", step="initial", subject=None, body="Hi Ann", signature="Yuri")
-    assert note == "Hi Ann"  # emails only
+    assert note == "Hi Ann,"  # greeting normalized; signature only in emails
 
 
 def test_clean_phrases_trims_and_dedupes():
@@ -115,7 +115,7 @@ def test_claude_code_humanize_request_appends_the_skill_and_uses_haiku():
     assert body["system"] == system and skill not in body["system"]
     assert body["json_schema"]["required"] == ["subject", "body"]
     assert "<draft>\nSubject: Quick idea\nHi Ann,\n\nPitch.\n</draft>" in user
-    assert OPT_OUT_LINE in user and "50 to 125 words" in user
+    assert OPT_OUT_LINE in user and "60 to 90 words" in user and "125" in user
 
 
 def test_cursor_humanize_puts_the_skill_into_the_prompt():
@@ -279,3 +279,51 @@ async def test_settings_api_humanize_and_text_rules(async_client):
     assert bad.status_code == 422
     reset = (await async_client.put("/api/v1/partner-agencies/settings", json={"banned_phrases": DEFAULT_BANNED_PHRASES})).json()
     assert reset["banned_phrases"] == DEFAULT_BANNED_PHRASES
+
+
+# ---------------------------------------------------------------- greeting and first line
+
+
+def test_greeting_is_normalized_to_hi_name_comma():
+    from app.services.partner_text import normalize_greeting
+
+    assert normalize_greeting("Hi Corbinian\n\nText") == "Hi Corbinian,\n\nText"
+    assert normalize_greeting("Hello Ann!\nText") == "Hi Ann,\nText"
+    assert normalize_greeting("Hi there\n\nText") == "Hi there,\n\nText"
+    assert normalize_greeting("Hi Ann - saw your work") == "Hi Ann, saw your work"
+    assert normalize_greeting("Hi we are here") == "Hi we are here"  # not a name
+    _, body, _ = check_message(channel="email", step="follow_up_1", subject="Re idea", body="Hi Nick\n\nNudge.")
+    assert body.startswith("Hi Nick,\n")
+
+
+def test_first_line_rules_are_checked_for_the_initial_email():
+    from app.services.partner_text import first_line_problems
+
+    retell = ("Hi Nick,\n\nThe Daylight work is a sharp piece of thinking: the product was already winning trials, "
+              "so the brand's job was differentiation in a crowded cyber category.")
+    assert first_line_problems(retell)  # longer than 20 words
+    assert first_line_problems("Hi J,\n\nThe Geppetto positioning works because one story speaks to both.")
+    assert first_line_problems("Hi J,\n\nThe Dr. Lime site stands out because it is clear.")
+    assert first_line_problems('Hi J,\n\nLove the line "for the developers who build".')  # quotes their text
+    assert not first_line_problems("Hi Boris,\n\nThe Re-Ex identity looks great all the way from the app to the website. More.")
+    _, _, warnings = check_message(channel="email", step="initial", subject="Quick idea", body=retell + "\n\nWould this help?")
+    assert "first_line" in warnings
+
+
+def test_not_just_is_banned_by_default_and_prompt_rules_avoid_it():
+    assert "not just" in DEFAULT_BANNED_PHRASES
+    assert "banned_phrase:not just" in text_violations("It is not just a new look.", DEFAULT_BANNED_PHRASES)
+    from app.services.partner_prompt import DEFAULT_CHANNEL_RULES, DEFAULT_GENERAL_RULES
+
+    assert "not just" not in DEFAULT_CHANNEL_RULES["email_initial"] and "not just" not in DEFAULT_GENERAL_RULES
+
+
+def test_initial_email_rules_keep_the_offer_short():
+    from app.services.partner_prompt import DEFAULT_CHANNEL_RULES
+
+    rules = DEFAULT_CHANNEL_RULES["email_initial"]
+    assert "60 to 90 words" in rules and "125" in rules
+    assert "only the commission percentage" in rules and "NDA or non-solicit" in rules
+    assert "works because" in rules and "at most 20 words" in rules
+    system, user, _ = hz.build_request({}, channel="email", step="initial", subject="S", body="Hi Ann,\n\nX", opt_out_line=OPT_OUT_LINE)
+    assert "at most 20 words" in user and "only the commission percentage" in user and '"Hi <first name>,"' in user

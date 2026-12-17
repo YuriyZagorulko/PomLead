@@ -561,7 +561,7 @@ async def test_settings_api_roundtrip(async_client):
     assert data["default_provider"] == "claude_code"
     assert data["offer"]["sender_name"] == "Yuri"
     assert data["channel_rules"]["linkedin_dm"] == "Custom DM rule"
-    assert "50 to 125 words" in data["channel_rules"]["email_initial"]
+    assert "60 to 90 words" in data["channel_rules"]["email_initial"]
     bad = await async_client.put("/api/v1/partner-agencies/settings", json={"channel_rules": {"fax": "x"}})
     assert bad.status_code == 422
 
@@ -941,8 +941,8 @@ def test_initial_email_rules_ask_for_an_observation_not_a_retold_project():
     from app.services.partner_prompt import DEFAULT_CHANNEL_RULES, DEFAULT_GENERAL_RULES
 
     rules = DEFAULT_CHANNEL_RULES["email_initial"]
-    assert "what is strong in a specific project and why" in rules
-    assert "Do not retell the agency its own client or project" in rules
-    assert "only facts about projects" in rules and "low_personalization to true" in rules
+    assert "genuine reaction to one concrete detail" in rules
+    assert "Never retell the agency its own project, brief or positioning" in rules and "never quote their texts" in rules
+    assert "no detail you could honestly react to" in rules and "low_personalization to true" in rules
     assert "fits every format you mentioned" in rules
-    assert '"Hi there"' in DEFAULT_GENERAL_RULES
+    assert '"Hi there,"' in DEFAULT_GENERAL_RULES and '"Hi <first name>," (with a comma)' in DEFAULT_GENERAL_RULES

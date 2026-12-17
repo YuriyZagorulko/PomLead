@@ -243,9 +243,9 @@ def partnership_block(
             percent = next((item["params"]["percent"] for item in models if "percent" in (item.get("params") or {})), None)
             reward = f"get {_number(percent)}% of what they pay us" if percent is not None else "we take it from there"
             parts.append(
-                "Mention every format above in one or two short sentences in total, the lead format first. "
-                f'Example: "We can build under your brand. Or, if you\'d rather not manage dev, you simply '
-                f'introduce the client and {reward}." '
+                "Mention every format above in one short phrase each, in one or two short sentences in total, the lead format first. "
+                "Of the terms, mention only the commission percentage; leave everything else for the page behind the link and the reply. "
+                f'Example: "We can build projects under your brand, or you can introduce a client to us and {reward}." '
                 'The closing question must fit every format, not only the lead one, '
                 'e.g. "Would either of these be useful for you?", not a question about outsourcing development only.'
             )
